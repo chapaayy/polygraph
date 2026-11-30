@@ -116,6 +116,9 @@ class StorageManager:
                         self._capacity(conn,directory)
                         _sync(fd)
                         s = _inspect(fd,directory)
+                        row=conn.execute("SELECT logical_bytes,allocated_bytes FROM storage_objects WHERE id=%s AND lease_id=%s AND state='staging'",(oid,lease)).fetchone()
+                        if writer.poisoned or not row or s.st_size>maximum or (s.st_size,s.st_blocks*512)!=(row["logical_bytes"],row["allocated_bytes"]):
+                            raise UnsafeStorage("uncommitted or failed write")
                         conn.execute("UPDATE storage_objects SET state='committed',logical_bytes=%s,allocated_bytes=%s,remaining_bytes=0,expires_at=now()+make_interval(secs=>%s),updated_at=now() WHERE id=%s AND lease_id=%s AND state='staging'", (s.st_size,s.st_blocks*512,CATEGORIES[category].ttl,oid,lease))
                     writer.closed=True
                 except BaseException:
@@ -263,8 +266,18 @@ class Writer:
     def __init__(self,manager,directory,fd,obj,lease,maximum):
         self.manager,self.directory,self.fd,self.object,self.lease,self.maximum=manager,directory,fd,obj,lease,maximum
         self.closed=False
+        self.poisoned=False
 
     def write(self,data):
+        if self.poisoned:
+            raise UnsafeStorage("previous write failed")
+        try:
+            return self._write(data)
+        except BaseException:
+            self.poisoned=True
+            raise
+
+    def _write(self,data):
         if self.closed:
             raise ValueError("closed writer")
         if not isinstance(data,bytes) or len(data)>CHUNK:

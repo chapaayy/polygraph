@@ -8,7 +8,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
+import selectors
+import time
 import stat
 import subprocess
 from uuid import uuid4,UUID
@@ -48,8 +49,10 @@ def verify(config, dump, target):
     # UUID-derived, never an externally chosen database or the live database.
     if not target.startswith("polygraph_verify_") or len(target)!=49 or not all(c in "0123456789abcdef" for c in target[17:]):
         raise ValueError("invalid isolated restore target")
+    created=False
     try:
         pg(config,"createdb","-U","postgres","--template=template0",target)
+        created=True
         with open(dump,"rb") as f:
             pg(config,"pg_restore","-U","postgres","--exit-on-error","--no-owner","--no-acl","-d",target,stdin=f,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         result=pg(config,"psql","-XAt","-U","postgres","-d",target,"-v","ON_ERROR_STOP=1",
@@ -60,7 +63,8 @@ def verify(config, dump, target):
         pg(config,"psql","-XAt","-U","postgres","-d",target,"-v","ON_ERROR_STOP=1",
            "-c","SELECT version_num FROM alembic_version",stdout=subprocess.DEVNULL)
     finally:
-        pg(config,"dropdb","-U","postgres","--if-exists",target)
+        if created:
+            pg(config,"dropdb","-U","postgres","--if-exists",target)
 
 def checksum(path):
     h=hashlib.sha256()
@@ -102,10 +106,17 @@ def run(config,action,backup_id=None):
         if action=="recover":
             recover(config,pending);return
         if action=="verify":
+            recover(config,pending)
             folder=directory/str(UUID(backup_id))
             dump=validate_backup(folder)
             check([(root,3*dbsize(config)+128*MIB,4096)])
-            verify(config,dump,"polygraph_verify_"+uuid4().hex)
+            identity=uuid4()
+            pending.mkdir(mode=0o700);sync_dir(directory)
+            write_json(pending/"intent.json",{"id":str(identity)})
+            try:
+                verify(config,dump,"polygraph_verify_"+identity.hex)
+            finally:
+                recover(config,pending)
             print("ISOLATED_RESTORE_OK")
             return
         recover(config,pending)
@@ -131,8 +142,14 @@ def run(config,action,backup_id=None):
               "--exclude-table-data=public.storage_objects"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         try:
             total=0
-            with open(dump,"xb") as f:
-                while chunk:=proc.stdout.read(MIB):
+            deadline=time.monotonic()+180
+            with open(dump,"xb") as f, selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout,selectors.EVENT_READ)
+                while True:
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0 or not selector.select(remaining): raise TimeoutError("pg_dump timeout")
+                    chunk=os.read(proc.stdout.fileno(),MIB)
+                    if not chunk: break
                     total+=len(chunk)
                     if total>MAX_DUMP: raise RuntimeError("dump exceeds byte budget")
                     # Re-evaluate free space during stream, including restore peak.

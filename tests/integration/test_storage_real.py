@@ -123,8 +123,7 @@ class RealStorage(unittest.TestCase):
             p.join(20)
             self.assertEqual(p.exitcode,-signal.SIGKILL)
             self.assertGreater((Path(ROOT)/CATEGORIES["uploads"].path/oid).stat().st_size,4096)
-            self.expire()
-            self.assertEqual(service().cleanup()["deleted"],1)
+            self.assertEqual(service().cleanup(startup=True)["deleted"],1)
             self.assertEqual(self.count(),0)
         finally:
             rx.close()
@@ -188,3 +187,22 @@ class RealStorage(unittest.TestCase):
         with self.assertRaises(psycopg.OperationalError):
             with bad.open_temp("uploads",uuid4(),4096): self.fail("admitted without DB")
         self.assertEqual(list((Path(ROOT)/CATEGORIES["uploads"].path).iterdir()),[])
+
+    def test_caught_failed_write_never_commits(self):
+        with self.assertRaises(UnsafeStorage):
+            with service().open_temp("uploads",uuid4(),4096) as w:
+                w.write(b"a"*4096)
+                with self.assertRaises(InsufficientStorage): w.write(b"b")
+        self.assertEqual(self.count(),0)
+
+    def test_reconcile_unknown_and_missing(self):
+        m=service()
+        with m.open_temp("cache",uuid4(),4096) as w:
+            w.write(b"known")
+            obj=w.object
+        directory=Path(ROOT)/CATEGORIES["cache"].path
+        (directory/str(obj.id)).unlink()
+        (directory/"unknown").write_text("leave intact")
+        result=m.reconcile()["cache"]
+        self.assertEqual((result["missing"],result["unknown"]),(1,1))
+        self.assertTrue((directory/"unknown").exists())

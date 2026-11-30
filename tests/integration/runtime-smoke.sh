@@ -54,17 +54,17 @@ PY
 # Demonstrate real DB permissions and persistent data.
 dc exec -T postgres psql -XAt -U postgres -d polygraph -v ON_ERROR_STOP=1 -c "SELECT rolsuper FROM pg_roles WHERE rolname='polygraph'" | grep -qx f
 dc exec -T postgres psql -U postgres -d polygraph -v ON_ERROR_STOP=1 -c "CREATE TABLE stage1_probe(value text); INSERT INTO stage1_probe VALUES ('preserved');"
-before="$(sudo sha256sum "$BASE"/config/secrets/* "$CA")"
+before="$(sudo find "$BASE/config/secrets" "$CA" -type f -exec sha256sum {} + | sort)"
 sudo env DOMAIN=localhost bash scripts/install.sh
-after="$(sudo sha256sum "$BASE"/config/secrets/* "$CA")"
+after="$(sudo find "$BASE/config/secrets" "$CA" -type f -exec sha256sum {} + | sort)"
 [[ "$before" == "$after" ]]
 dc exec -T postgres psql -XAt -U postgres -d polygraph -c 'SELECT value FROM stage1_probe' | grep -qx preserved
 # Independent preflight and backup with actual verified isolated restore.
-cd "$BASE/current"
-sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m infrastructure.host.preflight --config "$CONFIG" --mode update
-sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m infrastructure.host.backup --config "$CONFIG" create
+host() { sudo bash -c 'cd "$1/current"; shift; exec env PYTHONDONTWRITEBYTECODE=1 python3 "$@"' _ "$BASE" "$@"; }
+host -m infrastructure.host.preflight --config "$CONFIG" --mode update
+host -m infrastructure.host.backup --config "$CONFIG" create
 id="$(sudo find "$BASE/storage/backups/scheduled" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')"
-sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m infrastructure.host.backup --config "$CONFIG" verify --id "$id"
+host -m infrastructure.host.backup --config "$CONFIG" verify --id "$id"
 # Verify the restored dump actually contains the test data, not just a schema.
 dc exec -T postgres createdb -U postgres stage1_restore_test
 trap 'dc exec -T postgres dropdb -U postgres --if-exists stage1_restore_test || true' EXIT

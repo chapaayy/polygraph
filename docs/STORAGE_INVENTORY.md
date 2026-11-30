@@ -38,3 +38,5 @@ Compose app/worker root read-only, /storage read-only root + четыре явн
 
 ### Начальный backup/restore
 scheduled/.pending (root 0700) durable intent UUID, bounded dump 512 MiB, checksum + verified manifest, atomic rename, максимум 3/1536 MiB, fail closed; PG verify DB UUID, temporary DB growth/WAL резервируется консервативно 3×PG size +128MiB, удаляется через dropdb. Root exclusive flock, не копирует PGDATA или XLSX, исключает строки storage registry. Ошибка/авария сохраняет intent при невозможности DB recovery. Restore только в изолированную БД; внешний backup и конфиги/TLS ещё не реализованы. CI disposable stage1_probe и isolated stage1_restore_test проверяют данные, без production payload.
+
+- Verification backup получает durable UUID intent до isolated DB; bounded selector read/180s для pg_dump, при сбое известный pending остаётся. Writer poisoned after any failed chunk, final fsync + recorded-size check before publication. No new persistent paths.
