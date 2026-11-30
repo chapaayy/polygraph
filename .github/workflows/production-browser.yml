@@ -1,0 +1,68 @@
+name: Production browser
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/src/ProductionPanel.vue'
+      - 'frontend/src/AccountsPanel.vue'
+      - 'frontend/src/App.vue'
+      - 'backend/app/production_api.py'
+      - 'backend/app/data/production.py'
+      - 'backend/app/data/planning.py'
+      - 'backend/app/data/accounts.py'
+      - 'backend/app/auth.py'
+      - 'tests/integration/production-browser.mjs'
+      - '.github/workflows/production-browser.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  production:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Synthetic workbook
+        run: |
+          python -m pip install --no-cache-dir -r tests/requirements.txt
+          mkdir -p "$RUNNER_TEMP/polygraph-production"
+          python tests/fixtures/generate_example.py "$RUNNER_TEMP/polygraph-production/synthetic.xlsx"
+      - name: Install test deployment once
+        run: sudo env DOMAIN=localhost bash scripts/install.sh
+      - name: Verify actual HTTPS
+        run: sudo curl --fail --silent --show-error --cacert /opt/print/storage/infrastructure/caddy/data/caddy/pki/authorities/local/root.crt https://localhost/api/ready | grep -q ready
+      - name: Prepare real Chromium and WebKit
+        working-directory: frontend
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.52.0
+          npx playwright install --with-deps chromium webkit
+      - name: Production desktop/mobile, planning, history, RBAC and concurrent users
+        run: |
+          export POLYGRAPH_TEST_ADMIN_PASSWORD="$(sudo cat /run/polygraph-bootstrap/initial-admin-password)"
+          export POLYGRAPH_TEST_XLSX="$RUNNER_TEMP/polygraph-production/synthetic.xlsx"
+          node tests/integration/production-browser.mjs
+      - name: Physical temporary cleanup
+        run: |
+          for i in $(seq 1 20); do
+            n="$(sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -c 'SELECT count(*) FROM storage_objects')"
+            [[ "$n" = 0 ]] && break
+            sleep 1
+          done
+          [[ "$n" = 0 ]]
+          [[ -z "$(sudo find /opt/print/storage/temporary/uploads /opt/print/storage/temporary/import -type f -print -quit)" ]]
+      - name: Diagnostic output
+        if: failure()
+        run: sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml logs --tail 30 api worker caddy || true
+      - name: Cleanup test deployment and fixture
+        if: always()
+        run: |
+          sudo systemctl stop polygraph.service || true
+          rm -rf "$RUNNER_TEMP/polygraph-production"

@@ -111,7 +111,7 @@ async function loadHistory(delta=0){
   try{histOffset.value=Math.max(0,histOffset.value+delta);hist.value=await api<History>('/production/'+detailRow.value.product_id+'/history?'+new URLSearchParams({scope:scope.value,offset:String(histOffset.value),limit:'20'}))}catch(e){detailError.value=e instanceof Error?e.message:'Ошибка'}finally{detailLoading.value=false}
 }
 async function addComment(){if(!detailRow.value||!comment.value.trim())return;try{await api('/production/'+detailRow.value.product_id+'/comments','POST',{body:comment.value});comment.value='';histOffset.value=0;await loadHistory()}catch(e){detailError.value=e instanceof Error?e.message:'Ошибка'}}
-function rawValue(v:Cell){if(v.kind==='formula')return (v.expression||'')+' (кэш: '+(v.cached?rawValue(v.cached):'нет')+')';return v.value===undefined?v.kind==='missing'?'Отсутствует':'—':String(v.value)}
+function rawValue(v:Cell):string{if(v.kind==='formula')return (v.expression||'')+' (кэш: '+(v.cached?rawValue(v.cached):'нет')+')';return v.value===undefined?v.kind==='missing'?'Отсутствует':'—':String(v.value)}
 function showProjection(projection:string){obsOffset.value=0;void loadObs(projection)}
 onMounted(init)
 </script>
