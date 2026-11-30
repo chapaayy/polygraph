@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'backend/**'
+      - '!backend/app/data/**'
+      - '!backend/migrations/versions/**'
+      - 'backend/migrations/versions/0001_storage.py'
       - 'frontend/**'
       - 'infrastructure/**'
       - 'scripts/install.sh'

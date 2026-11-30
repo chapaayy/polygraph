@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths:
       - 'backend/app/storage/**'
-      - 'tests/integration/**'
+      - 'tests/integration/test_storage_real.py'
       - '.github/workflows/storage-integration.yml'
   workflow_dispatch:
 permissions:
