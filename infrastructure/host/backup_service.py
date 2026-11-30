@@ -1,5 +1,5 @@
 """Independent systemd timer; fixed mailbox, bounded durable results."""
-import argparse,json,os,time
+import argparse,json,os,time,subprocess,sys
 from datetime import datetime,timezone
 from pathlib import Path
 from uuid import UUID,uuid4
@@ -89,6 +89,13 @@ def tick(config):
         return
     except Exception as exc:
         state.update(status="failed",error=type(exc).__name__,result=None)
+    # An independent guard may have observed our exclusive root lock and
+    # refused writes. Refresh AFTER the lock has been released, before
+    # reporting the operation complete. Preserve real backup result.
+    try:
+        subprocess.run([sys.executable,"-m","infrastructure.host.guard","--config",config],check=True,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        state["guard_refresh"]="complete"
+    except Exception:state["guard_refresh"]="unavailable"
     if not manual:state["last_schedule"]=day
     state["finished_at"]=time.time()
     state["history"]=(state.get("history",[])+[{k:state.get(k) for k in ("operation_id","action","status","error","finished_at","result")}])[-16:]

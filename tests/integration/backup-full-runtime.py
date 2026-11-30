@@ -123,9 +123,9 @@ print("BACKUP_RESERVE_REFUSAL_PROTECTED_OK",flush=True)
 # units. Restore into an empty installation path, not over source data.
 ca_before=hashlib.sha256((base/"storage/infrastructure/caddy/data/caddy/pki/authorities/local/root.crt").read_bytes()).hexdigest()
 system("stop","polygraph.service")
-system("stop","polygraph-storage-guard.timer","polygraph-storage-watch.service","polygraph-backup.timer")
+system("stop","polygraph-storage-guard.timer","polygraph-storage-watch.service","polygraph-backup.timer","polygraph-updater.timer")
 dc("down","--remove-orphans")
-for name in ("polygraph.service","polygraph-storage-guard.service","polygraph-storage-guard.timer","polygraph-storage-watch.service","polygraph-backup.service","polygraph-backup.timer"):
+for name in ("polygraph.service","polygraph-storage-guard.service","polygraph-storage-guard.timer","polygraph-storage-watch.service","polygraph-backup.service","polygraph-backup.timer","polygraph-updater.service","polygraph-updater.timer"):
     system("disable",name)
     p=Path("/etc/systemd/system")/name
     if p.exists():p.unlink()

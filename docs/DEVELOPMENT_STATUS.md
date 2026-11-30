@@ -237,3 +237,5 @@
 
 ## Stage9 independent implementation started while Stage8 full runtime runs
 - Typed update mailbox 0014; excluded from full backup, initialized on clean restore. Host maintenance barrier prevents new API mutations and worker jobs; configured DB name override solely for isolated candidate migration. Trusted fixed GitHub main endpoint + descendant validation + pinned git fetch/fsck and bounded allowlisted archive extraction/manifest. Independent systemd timer/service provisioned. Transactional orchestration and tests follow. No stage8/9 acceptance asserted.
+
+- 831ae9e Full backup runtime 46467528050 proved BACKUP_ENCRYPTED_DOWNLOAD_RBAC_ISOLATED_OK and BACKUP_RETENTION_LAST_VERIFIED_OK; next policy PUT failed 507 after host guard observed exclusive backup flock. Added actual post-lock independent Guard refresh before reporting completion (no bypass of reserve). Runtime integration a68b28f 46467067513 and 831ae9e 46467527958 Success; legacy UUID selection fixed. No stage8 acceptance yet.
