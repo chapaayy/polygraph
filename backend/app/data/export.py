@@ -22,6 +22,7 @@ MAX_BYTES=4*1024**2
 EXPORT_LOCK=Lock()
 EXTRA={"manual_status":"Ручной статус","assignment":"Ответственный","comment":"Последний комментарий",
        "plan_kind":"Тип ручного плана","raw_plan":"План из Excel","observation":"Наблюдение",
+       "observation_count":"Число наблюдений","product_count":"Число позиций",
        "completion":"Выполнение (предварительно)"}
 FIELDS=dict(COLUMNS)|EXTRA
 FILTERS={"search","presence","plan","deadline","manager","client","operation","status","sort","direction","group",
@@ -65,7 +66,7 @@ def normalize_config(config,fields=FIELDS):
 
 def original():
     return {"unit":"observation","filters":{"presence":"present"},"categories":[],"selected":None,
-        "columns":[{"key":k,"label":"" if k=="plan" else v,"width":18 if k in ("plan","number") else 24,"format":"auto"}
+        "columns":[{"key":k,"label":"" if k=="plan" else v,"width":18 if k in ("plan","number") else 24,"format":"date" if k in DATE_FIELDS else "auto"}
                    for k,v in COLUMNS if k not in ("presence","priority","first_seen","last_seen")],
         "sorts":[],"groups":[],"current_view":False}
 
@@ -98,7 +99,7 @@ def cell_text(cell):
         return cell_text(cached) if cached else cell.get("expression","")
     return str(cell.get("value",""))
 
-def aggregate(cells):
+def aggregate(cells,labels=None,force_context=False):
     # No addition of quantities. Distinct values retained; typed scalar where
     # identical. Observation multiplicity is retained by the observation unit.
     values=[];seen=set()
@@ -107,7 +108,9 @@ def aggregate(cells):
         k=canonical({k:v for k,v in cell.items() if k not in ('number_format','excel_serial')})
         if k not in seen:seen.add(k);values.append(cell)
     if not values:return typed(None)
-    if len(values)==1:return values[0]
+    if len(values)==1 and not force_context:return values[0]
+    if labels is not None:
+        return typed(" | ".join(f"{label}: {cell_text(c) or '—'}" for label,c in zip(labels,cells)))
     return typed(" | ".join(cell_text(c) for c in values))
 
 def catalog(store,scope,conn):
@@ -190,13 +193,16 @@ class ExportStore:
             cfg=normalize_config(config,fields)
             kwargs=dict(cfg["filters"])
             if not cfg["current_view"]:kwargs.setdefault("presence","all")
-            kwargs.update(categories=cfg["categories"],selected=cfg["selected"],connection=conn,samples=False)
+            from zoneinfo import ZoneInfo
+            today=datetime.now(ZoneInfo("Europe/Samara")).date()
+            kwargs.update(categories=cfg["categories"],selected=cfg["selected"],connection=conn,samples=False,reference_date=today)
             first=self.production.query(scope,limit=50,offset=0,**kwargs)
             if first["total"]>MAX_PRODUCTS:raise ExportLimit("too_many_products_narrow_filters")
             products=list(first["rows"])
             for offset in range(50,first["total"],50):
                 checkpoint()
                 products.extend(self.production.query(scope,limit=50,offset=offset,**kwargs)["rows"])
+            if cfg["unit"]=="product" and len(products)*len(cfg["columns"])>MAX_CELLS:raise ExportLimit("export_cell_limit")
             rows=[];size=0;observations=0
             keys={c["key"] for c in cfg["columns"]}|{s["key"] for s in cfg["sorts"]}|set(cfg["groups"])
             for p in products:
@@ -212,27 +218,43 @@ class ExportStore:
                     checkpoint()
                     page=self.production.observations(scope,pid,p["last_projection_id"],offset,5,connection=conn)
                     if observations+page["total"]>MAX_ROWS:raise ExportLimit("too_many_observations")
+                    if cfg["unit"]=="observation" and (observations+page["total"])*len(cfg["columns"])>MAX_CELLS:raise ExportLimit("export_cell_limit")
                     for o in page["observations"]:
                         cells=local|observation_cells(o)
                         cells["observation"]=typed(f"{o['sheet']}:{o['row']}")
+                        cells["observation_count"]=typed("1","number")
+                        cells["product_count"]=typed("1","number")
                         cells={k:v for k,v in cells.items() if k in keys}
                         size+=len(canonical(cells))
                         if size>MAX_BYTES:raise ExportLimit("export_payload_limit")
-                        obs.append({"id":f"{pid}:{p['last_projection_id']}:{o['sheet']}:{o['row']}","cells":cells})
+                        obs.append({"id":f"{pid}:{p['last_projection_id']}:{o['sheet']}:{o['row']}","label":f"{o['sheet']}:{o['row']}","cells":cells})
                     offset+=len(page["observations"])
                     if offset>=page["total"]:break
                 observations+=len(obs)
                 if cfg["unit"]=="observation":rows.extend(obs)
                 else:
-                    cells={k:aggregate([o["cells"].get(k,typed(None)) for o in obs]) for k in keys}
-                    rows.append({"id":str(pid),"order":p["order_key"],"cells":cells})
+                    cells={k:aggregate([o["cells"].get(k,typed(None)) for o in obs],[o["label"] for o in obs]) for k in keys}
+                    if "observation_count" in keys:cells["observation_count"]=typed(str(len(obs)),"number")
+                    if "product_count" in keys:cells["product_count"]=typed("1","number")
+                    rows.append({"id":str(pid),"order":p["order_key"],"number":p["number"],"observation_count":len(obs),"cells":cells})
             if cfg["unit"]=="order":
                 by={}
                 for row in rows:by.setdefault(row["order"],[]).append(row)
-                rows=[{"id":key,"cells":{k:aggregate([r["cells"].get(k,typed(None)) for r in members]) for k in keys}}
-                      for key,members in by.items()]
+                rows=[]
+                for key,members in by.items():
+                    labels=[r["number"] for r in members]
+                    cells={k:aggregate([r["cells"].get(k,typed(None)) for r in members],labels,
+                                       force_context=(k=="quantity" and len(members)>1)) for k in keys}
+                    if "observation_count" in keys:cells["observation_count"]=typed(str(sum(r["observation_count"] for r in members)),"number")
+                    if "product_count" in keys:cells["product_count"]=typed(str(len(members)),"number")
+                    rows.append({"id":key,"cells":cells})
             checkpoint()
             rows=ordered(rows,cfg)
+            # Never return a preview token for text that Excel cannot represent.
+            for row in rows:
+                for c in cfg["columns"]:
+                    value=cell_text(row["cells"].get(c["key"],typed(None)))
+                    if len(value.encode("utf-16-le"))//2>32767:raise ExportLimit("xlsx_cell_text_limit_use_observation_unit")
             if len(rows)*len(cfg["columns"])>MAX_CELLS or sum(len(canonical(r["cells"])) for r in rows)>MAX_BYTES:
                 raise ExportLimit("export_payload_limit")
             current=first["current"]

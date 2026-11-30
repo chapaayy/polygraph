@@ -671,3 +671,48 @@ class RealSync(unittest.TestCase):
         finally:
             server.should_exit=True;thread.join(10)
             self.assertFalse(thread.is_alive())
+
+
+    def test_export_context_aggregation_custom_columns_and_sort(self):
+        import io
+        from backend.app.data.export import ExportStore,original
+        from backend.app.data.xlsx_export import render
+        self.first()
+        store=ExportStore(self.manager)
+        config=original()
+        config["unit"]="product"
+        config["filters"]={"search":"000900032","presence":"all"}
+        config["columns"]=[
+            {"key":"number","label":"Номер заказа","width":31,"format":"text"},
+            {"key":"quantity","label":"Тираж","width":19,"format":"number"},
+            {"key":"operation","label":"Операции","width":48,"format":"auto"},
+            {"key":"observation_count","label":"Наблюдений","width":15,"format":"auto"},
+            {"key":"deadline","label":"Срок 1С","width":18,"format":"date"}]
+        report=store.collect(self.scope,config)
+        self.assertEqual(report["total"],1)
+        cells=report["rows"][0]["cells"]
+        self.assertEqual(cells["observation_count"]["value"],"2")
+        self.assertEqual(cells["quantity"]["value"],"131")
+        self.assertIn("Synthetic:",cells["operation"]["value"])
+        wb=load_workbook(io.BytesIO(render(report)))
+        try:
+            ws=wb.active
+            self.assertEqual(tuple(c.value for c in ws[1]),("Номер заказа","Тираж","Операции","Наблюдений","Срок 1С"))
+            self.assertEqual(ws.column_dimensions["A"].width,31)
+            self.assertEqual(ws["A2"].value,"000900032")
+            self.assertEqual(ws["B2"].value,131)
+            self.assertEqual(ws["B2"].number_format,"0.###############")
+            self.assertEqual(ws["D2"].value,2)
+            self.assertEqual(ws["E2"].value,date(2026,12,1) if type(ws["E2"].value) is date else datetime(2026,12,1))
+        finally:wb.close()
+        config["unit"]="order";config["filters"]={"presence":"all"}
+        config["columns"].append({"key":"product_count","label":"Позиций","width":12,"format":"auto"})
+        config["sorts"]=[{"key":"product_count","direction":"desc"},{"key":"number","direction":"asc"}]
+        config["groups"]=["manager","client"]
+        report=store.collect(self.scope,config)
+        self.assertEqual(report["total"],21)
+        multi=next(r for r in report["rows"] if r["cells"]["product_count"]["value"]=="2")
+        self.assertIn("000900",multi["cells"]["quantity"]["value"])
+        self.assertIn(" | ",multi["cells"]["quantity"]["value"])
+        self.assertEqual(sum(int(r["cells"]["product_count"]["value"]) for r in report["rows"]),32)
+        self.assertEqual(sum(int(r["cells"]["observation_count"]["value"]) for r in report["rows"]),33)

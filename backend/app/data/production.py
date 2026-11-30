@@ -85,14 +85,15 @@ class ProductionStore:
     def query(self,scope,*,search="",presence="present",plan="all",deadline="all",manager="",client="",
               operation="",status="",sort="plan",direction="asc",group="none",limit=30,offset=0,
               categories=(),selected=None,new_from=None,new_to=None,plan_from=None,plan_to=None,deadline_from=None,deadline_to=None,
-              connection=None,samples=True):
+              connection=None,samples=True,reference_date=None):
         scope=uuid(scope)
         if presence not in ("all","present","absent") or plan not in ("all","today","tomorrow","overdue","none","note") or deadline not in ("all","today","tomorrow","overdue","none"):
             raise ValueError("invalid filters")
         if sort not in dict(COLUMNS) or direction not in ("asc","desc") or group not in GROUPS:raise ValueError("invalid sort/group")
         if type(limit) is not int or not 1<=limit<=MAX_PAGE or type(offset) is not int or not 0<=offset<=100000:
             raise ValueError("invalid page")
-        today=datetime.now(ZoneInfo("Europe/Samara")).date()
+        today=reference_date if reference_date is not None else datetime.now(ZoneInfo("Europe/Samara")).date()
+        if type(today) is not date:raise ValueError("reference date")
         args={"scope":scope,"today":today.isoformat(),"tomorrow":(today+timedelta(days=1)).isoformat(),
               "limit":limit,"offset":offset}
         clauses=["st.scope_id=%(scope)s"]
