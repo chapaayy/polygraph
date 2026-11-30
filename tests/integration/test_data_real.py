@@ -6,6 +6,8 @@ import unittest
 from uuid import uuid4
 from datetime import datetime,date,time,timezone
 from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import psycopg
 from psycopg.rows import dict_row
 from openpyxl import load_workbook
@@ -14,7 +16,7 @@ from backend.app.data.projection import ProjectionStore
 from backend.app.data.local import LocalStore,RevisionConflict
 from backend.app.storage.manager import StorageManager,InsufficientStorage
 from backend.app.storage.paths import Paths
-from backend.app.data.write import budget
+from backend.app.data.write import budget,admitted
 from backend.app.data.codec import canonical
 from fixtures.generate_example import generate
 
@@ -230,8 +232,9 @@ class RealData(unittest.TestCase):
         local.set_state(pid,expected_revision=0,actor="employee",plan_kind="note",plan_note="дек")
         # A direct SQL update without its matching audit must fail at COMMIT.
         with self.assertRaises(psycopg.errors.ObjectNotInPrerequisiteState):
-            with psycopg.connect(DSN) as conn:
+            with admitted(self.manager,1024,1) as (conn,check):
                 conn.execute("UPDATE product_local_state SET revision=revision+1,plan_note='lost' WHERE product_id=%s",(pid,))
+        self.assertTrue(conn.closed)
         with self.assertRaises(psycopg.errors.ObjectNotInPrerequisiteState):
             with psycopg.connect(DSN) as conn:
                 conn.execute("DELETE FROM product_local_state WHERE product_id=%s",(pid,))
@@ -241,3 +244,18 @@ class RealData(unittest.TestCase):
         with self.assertRaises(ValueError):
             ProjectionStore(self.manager).build(a,rule=RULE,mappings=maps+[dict(maps[0],row_no=999)])
         self.assertEqual(self.query("SELECT count(*) n FROM projection_versions WHERE snapshot_id=%s",(a,))[0]["n"],1)
+
+    def test_concurrent_dedup_real_transactions(self):
+        barrier=Barrier(2)
+        rows=self.rows[:4]
+        def accept():
+            barrier.wait(timeout=10)
+            return self.accept(rows)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1=pool.submit(accept);f2=pool.submit(accept)
+            a,b=f1.result(timeout=30),f2.result(timeout=30)
+        h,ar=self.store.reconstruct(a);h2,br=self.store.reconstruct(b)
+        self.assertNotEqual(a,b)
+        self.assertEqual(h["composition_id"],h2["composition_id"])
+        self.assertEqual(ar,br)
+        self.assertEqual(self.query("SELECT count(*) n FROM source_row_versions WHERE schema_id=%s",(h["schema_id"],))[0]["n"],4)
