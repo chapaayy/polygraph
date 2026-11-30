@@ -1,3 +1,6 @@
 # Безопасность
 
 Backend RBAC и защищённые сессии, CSRF, XSS, SQL injection, rate limits, safe paths and no-follow, formula injection, ZIP-bomb bounds; никаких секретов/реальных строк в Git/логах/CI. PostgreSQL закрыт от интернета, app не получает Docker socket, host updater только типизированные запросы. TLS, bounded RAM/disk, backup шифрование/права. Фактические проверки на каждом этапе; не считать этот документ реализацией.
+
+## Реализация этапа 4 (приёмка открыта)
+Именные пользователи, scrypt, ограничение 500 аккаунтов, роли admin/planner/importer/viewer; права проверяются сервером, изменение роли/пароля/активности увеличивает auth_revision и отзывает прежнюю сессию. Bootstrap admin сохранён. CSRF exact Origin и Secure/HttpOnly/SameSite cookie. Импортёр управляет только собственными заданиями, общая история доступна авторизованным импортёрам, создание источника — admin. Локальные планы требуют plan permission, batch <=100, проверка всех revisions перед атомарной записью. Настройки привязаны к actor. Реальный браузерный тест XSS/CSRF/RBAC/отзыва/лимита входа и параллельного импорта двух пользователей [46445670045](https://github.com/chapaayy/polygraph/actions/runs/46445670045) пока не принят; отдельные Data/Import runtime проверки пройдены. Ограничения не ослаблены.
