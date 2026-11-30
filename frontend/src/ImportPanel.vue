@@ -23,9 +23,10 @@ function valueLabel(value:unknown):string{
   return v.value!==undefined?String(v.value):v.expression||'—'
 }
 function valuesLabel(values:unknown[]){return values.map(valueLabel).join(' · ')}
+class ApiError extends Error{constructor(public code:string){super(explain(code))}}
 async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
   const r=await fetch('/api/imports'+path,{method,headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})
-  if(!r.ok){const v=await r.json().catch(()=>({detail:'HTTP '+r.status}));throw Error(typeof v.detail==='string'?explain(v.detail):'Проверьте параметры')}
+  if(!r.ok){const v=await r.json().catch(()=>({detail:'HTTP '+r.status}));throw new ApiError(typeof v.detail==='string'?v.detail:'Проверьте параметры')}
   return r.json() as Promise<T>
 }
 function fail(e:unknown){error.value=e instanceof Error?e.message:'Сервис недоступен'}
@@ -54,8 +55,18 @@ async function upload(){
 async function openJob(id:string){busy.value=true;error.value='';preview.value=null;choices.value={};shrink.value=false;try{active.value=await api<Job>('/'+id);if(active.value.state==='preview')await loadPreview()}catch(e){fail(e)}finally{busy.value=false}}
 async function loadPreview(){
   if(!active.value)return
-  const p=await api<Preview>('/'+active.value.id+'/preview')
-  preview.value=p;choices.value={};shrink.value=false
+  const id=active.value.id
+  for(let i=0;i<12;i++){
+    if(!alive||active.value?.id!==id||active.value.state!=='preview')return
+    try{
+      const p=await api<Preview>('/'+id+'/preview')
+      if(alive&&active.value?.id===id&&active.value.state==='preview'){preview.value=p;choices.value={};shrink.value=false;error.value=''}
+      return
+    }catch(e){
+      if(!(e instanceof ApiError)||e.code!=='import_busy'||i===11)throw e
+      await new Promise(resolve=>setTimeout(resolve,500))
+    }
+  }
 }
 async function poll(){
   if(!alive||polling||busy.value)return

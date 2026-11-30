@@ -9,8 +9,9 @@ const origin={Origin:url}
 function safeLog(page){page.on('response',r=>{if(r.url().includes('/api/')&&r.status()>=400)console.log('API_STATUS',r.request().method(),new URL(r.url()).pathname,r.status())})}
 async function request(context,path,{method='GET',data,headers={},status=200}={}){
   const r=await context.request.fetch(url+'/api'+path,{method,data,headers:{...origin,...headers}})
-  assert.equal(r.status(),status,method+' '+path.split('?')[0]+' HTTP '+r.status())
-  return r.json()
+  const body=await r.json()
+  assert.equal(r.status(),status,method+' '+path.split('?')[0]+' HTTP '+r.status()+' '+(body.detail||''))
+  return body
 }
 async function waitJob(context,id,states){
   for(let i=0;i<80;i++){
@@ -25,8 +26,19 @@ async function upload(context,scope,source,at){
   const q=new URLSearchParams({scope,source,filename:'synthetic.xlsx',source_at:at,coverage:'complete'})
   return request(context,'/imports/upload?'+q,{method:'POST',data:fixture,headers:{'Content-Type':'application/octet-stream'},status:202})
 }
+async function getPreview(context,id){
+  for(let i=0;i<40;i++){
+    const r=await context.request.get(url+'/api/imports/'+id+'/preview',{headers:origin})
+    const body=await r.json()
+    if(r.status()===200)return body
+    assert.equal(r.status(),409)
+    assert.equal(body.detail,'import_busy')
+    await new Promise(resolve=>setTimeout(resolve,250))
+  }
+  throw Error('preview lock deadline')
+}
 async function confirm(context,id){
-  const v=await request(context,'/imports/'+id+'/preview')
+  const v=await getPreview(context,id)
   const choices=Object.fromEntries(Object.entries(v.plans).filter(([k,p])=>p.initial&&p.proposal.kind==='proposal').map(([k,p])=>[k,p.proposal.candidates[0]]))
   return request(context,'/imports/'+id+'/confirm',{method:'POST',data:{token:v.token,choices},status:202})
 }
@@ -105,19 +117,23 @@ try{
         assert.equal(row.plan_date,target);assert.equal(row.fields.deadline[0],'2026-12-01T00:00:00')
       }
       await queryAction(p,()=>p.getByLabel('Группировка',{exact:true}).selectOption('manager'))
-      assert.ok(await table.locator('.group-row').count()>0)
+      await table.locator('.group-row').first().waitFor()
       await p.getByRole('button',{name:'Колонки и вид'}).click()
       const settings=p.locator('.settings')
       const brand=settings.getByLabel('Бренд',{exact:true})
       if(await brand.isChecked())await brand.uncheck()
       await settings.getByLabel('Ширина Номер',{exact:true}).fill('175')
-      await settings.getByRole('button',{name:'Выше Номер',exact:true}).click().catch(()=>{})
+      const beforeOrder=await settings.locator('.column-setting input[type=number]').evaluateAll(els=>els.map(e=>e.getAttribute('aria-label')))
+      const beforeIndex=beforeOrder.indexOf('Ширина Номер')
+      assert.ok(beforeIndex>=0)
+      await settings.getByRole('button',{name:beforeIndex===0?'Ниже Номер':'Выше Номер',exact:true}).click()
       const pref=p.waitForResponse(r=>r.url().endsWith('/api/preferences')&&r.request().method()==='PUT')
       await settings.getByRole('button',{name:'Сохранить настройки',exact:true}).click()
       assert.equal((await pref).status(),200)
       const saved=await request(ctx,'/preferences')
       assert.equal(saved.settings.columns.find(c=>c.key==='brand').visible,false)
       assert.equal(saved.settings.columns.find(c=>c.key==='number').width,175)
+      assert.equal(saved.settings.columns.findIndex(c=>c.key==='number'),beforeIndex+(beforeIndex===0?1:-1))
       await p.reload()
       await p.locator('.desktop-table tbody tr').first().waitFor()
       assert.equal(await p.locator('.desktop-table thead').getByRole('button',{name:'Бренд',exact:true}).count(),0)
@@ -167,7 +183,7 @@ try{
   const [a,b]=await Promise.all(importers.map(c=>upload(c,scope,sid,'2026-12-01T08:00:00Z')))
   await Promise.all([waitJob(importers[0],a.id,['preview']),waitJob(importers[1],b.id,['preview'])])
   await request(importers[0],'/imports/'+b.id+'/cancel',{method:'POST',status:403})
-  const previews=await Promise.all(importers.map((c,i)=>request(c,'/imports/'+[a,b][i].id+'/preview')))
+  const previews=await Promise.all(importers.map((c,i)=>getPreview(c,[a,b][i].id)))
   await Promise.all(importers.map((c,i)=>request(c,'/imports/'+[a,b][i].id+'/confirm',{method:'POST',data:{token:previews[i].token,choices:{}},status:202})))
   let states=[]
   for(let i=0;i<80;i++){
@@ -183,4 +199,13 @@ try{
   assert.deepEqual(new Set(states.map(x=>x.actor)),new Set(['importer1','importer2']))
   for(const c of importers)await c.close()
   console.log('PRODUCTION_REAL_RBAC_CSRF_XSS_REVOKE_CONCURRENT_USERS_OK')
+  // Real bounded login rate limit, after all successful authentication checks.
+  let limited=false
+  for(let i=0;i<11;i++){
+    const r=await admin.request.post(url+'/api/login',{headers:origin,data:{username:'nonexistent',password:'incorrect'}})
+    if(r.status()===429){limited=true;break}
+    assert.equal(r.status(),401)
+  }
+  assert.equal(limited,true)
+  console.log('PRODUCTION_LOGIN_RATE_LIMIT_OK')
 }finally{await admin.close();await adminBrowser.close()}
