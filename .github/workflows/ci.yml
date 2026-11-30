@@ -1,0 +1,33 @@
+name: Fast CI
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  storage-and-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --no-cache-dir -r tests/requirements.txt
+      - name: Run real host filesystem and synthetic workbook tests
+        run: python -m unittest discover -s tests -v
+      - name: Reject tracked Excel and operational paths
+        run: |
+          python - <<'PY'
+          import subprocess
+          paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          forbidden = [p for p in paths if p.lower().endswith((".xlsx", ".xls", ".xlsm", ".pem", ".key", ".dump", ".sql.gz")) or p.startswith(("storage/", "config/", "releases/")) or p.split("/")[-1] == ".env"]
+          if forbidden:
+              raise SystemExit("Forbidden tracked paths: " + repr(forbidden))
+          PY
