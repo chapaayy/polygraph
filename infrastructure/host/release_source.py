@@ -1,5 +1,5 @@
 """Trusted main-only GitHub source, pinned object identity and bounded extraction."""
-import hashlib,json,os,re,stat,subprocess,tarfile,time,urllib.request
+import hashlib,json,os,re,stat,subprocess,tarfile,time,urllib.request,urllib.error
 from pathlib import Path
 from backend.app.storage.catalog import MIB
 from backend.app.storage.host import measure_tree
@@ -22,13 +22,67 @@ def github(path):
     if len(raw)>2*MIB:raise RuntimeError("release metadata bound")
     return json.loads(raw)
 
+def release_commit(release):
+    # Publication is the explicit production-acceptance boundary. Require an
+    # exact commit in the release metadata and independently resolve its tag.
+    if release.get("draft") is not False or release.get("prerelease") is not False:
+        raise RuntimeError("release is not approved for production")
+    target=sha(release.get("target_commitish"))
+    tag=release.get("tag_name")
+    published=release.get("published_at")
+    if not isinstance(tag,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}",tag):
+        raise RuntimeError("invalid production release tag")
+    if not isinstance(published,str) or not 1<=len(published)<=64:
+        raise RuntimeError("release publication timestamp missing")
+    ref=github("/git/ref/tags/"+tag)
+    if ref.get("ref")!="refs/tags/"+tag:
+        raise RuntimeError("release tag identity mismatch")
+    obj=ref["object"]
+    # Support lightweight and annotated tags without unbounded dereferencing.
+    for _ in range(4):
+        if obj.get("type")!="tag":
+            break
+        obj=github("/git/tags/"+sha(obj.get("sha")))["object"]
+    if obj.get("type")!="commit" or sha(obj.get("sha"))!=target:
+        raise RuntimeError("release tag does not match approved commit")
+    return target
+
+
+def require_fast_ci(target):
+    result=github("/actions/workflows/ci.yml/runs?head_sha="+target+"&status=success&per_page=5")
+    if not any(run.get("head_sha")==target and run.get("head_branch")=="main"
+               and run.get("status")=="completed" and run.get("conclusion")=="success"
+               for run in result.get("workflow_runs",[])):
+        raise RuntimeError("approved commit has no successful Fast CI on main")
+
+
 def available(current):
-    current=sha(current);result=github("/commits/main")
-    target=sha(result["sha"])
+    current=sha(current)
+    try:
+        release=github("/releases/latest")
+    except urllib.error.HTTPError as exc:
+        if exc.code!=404:
+            raise
+        # No production publication: never substitute the development HEAD.
+        return {"sha":current,"checked_at":time.time(),"published_at":None,
+                "update":False,"reason":"no_release"}
+    target=release_commit(release)
+    main=sha(github("/commits/main")["sha"])
+    if target!=main:
+        compare=github("/compare/"+target+"..."+main)
+        if compare.get("status")!="ahead" or compare.get("merge_base_commit",{}).get("sha")!=target:
+            raise RuntimeError("approved release is not on main")
+    require_fast_ci(target)
+    result={"sha":target,"checked_at":time.time(),"published_at":release["published_at"],
+            "update":target!=current}
     if target!=current:
         compare=github("/compare/"+current+"..."+target)
-        if compare.get("status")!="ahead" or compare.get("merge_base_commit",{}).get("sha")!=current:raise RuntimeError("main is not a descendant of installed release")
-    return {"sha":target,"checked_at":time.time(),"published_at":result["commit"]["committer"]["date"],"update":target!=current}
+        ancestor=compare.get("merge_base_commit",{}).get("sha")
+        if compare.get("status")=="behind" and ancestor==target:
+            return {**result,"sha":current,"update":False,"reason":"installed_ahead"}
+        if compare.get("status")!="ahead" or ancestor!=current:
+            raise RuntimeError("approved release is not a descendant of installed release")
+    return result
 
 def command(args,cwd,guard=None,seconds=300):
     proc=subprocess.Popen(args,cwd=cwd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {ref,computed,onMounted,onUnmounted} from 'vue'
-type Offer={sha:string,checked_at:number,published_at:string,update:boolean}
+type Offer={sha:string,checked_at:number,published_at:string|null,update:boolean,reason?:string}
 type Receipt={operation_id:string,old:string|null,target:string|null,phase:string,error:string|null,finished_at:number,backup:string|null,writes_opened:boolean}
 type Host={phase:string,current?:string,previous?:string,target?:string,available?:Offer|null,request_id?:string,error?:string,backup?:string,writes_opened?:boolean,updated_at?:number,history:Receipt[]}
 type Data={host:Host,current:string|null,request:{request_id:string|null,action:string}|null}
@@ -45,11 +45,13 @@ onMounted(poll);onUnmounted(()=>{alive=false;if(timer)clearTimeout(timer)})
     <p v-if="error" class="err" role="alert">{{error}}</p><p v-if="notice" role="status">{{notice}}</p>
     <p v-if="offline" role="status">Связь с приложением отсутствует. Последний подтверждённый этап показан ниже, это не означает завершение обновления.</p>
     <template v-if="data">
-      <dl class="facts"><div><dt>Установленная версия</dt><dd><code>{{short(data.host.current||data.current)}}</code></dd></div><div><dt>Доступная версия</dt><dd><code>{{short(data.host.available?.sha)}}</code></dd></div><div><dt>Последняя проверка</dt><dd>{{fmt(data.host.available?.checked_at)}}</dd></div><div><dt>Предыдущая версия</dt><dd><code>{{short(data.host.previous)}}</code></dd></div></dl>
+      <dl class="facts"><div><dt>Установленная версия</dt><dd><code>{{short(data.host.current||data.current)}}</code></dd></div><div><dt>Доступная версия</dt><dd><code>{{data.host.available?.reason==='no_release'||data.host.available?.reason==='installed_ahead'?'—':short(data.host.available?.sha)}}</code></dd></div><div><dt>Последняя проверка</dt><dd>{{fmt(data.host.available?.checked_at)}}</dd></div><div><dt>Предыдущая версия</dt><dd><code>{{short(data.host.previous)}}</code></dd></div></dl>
       <p class="phase" role="status"><strong>{{label(data.host.phase)}}</strong> · {{fmt(data.host.updated_at)}} <span v-if="data.host.error" class="err">{{data.host.error}}</span></p>
       <p v-if="data.host.backup">Защищённая предрелизная копия: <code>{{data.host.backup}}</code></p>
       <p v-if="data.host.writes_opened" class="muted">Запись разрешена или граница открытия пройдена. Автоматический откат БД запрещён.</p>
       <div v-if="data.host.available?.update&&data.host.available.sha!==data.host.current" class="install"><label><input v-model="confirmed" type="checkbox" :disabled="blocked"> Подтверждаю установку проверенного релиза и временный режим обслуживания</label><button class="primary" :disabled="blocked||!confirmed" @click="request('apply')">Установить обновление</button></div>
+      <p v-else-if="data.host.available?.reason==='no_release'">Нет опубликованного проверенного релиза.</p>
+      <p v-else-if="data.host.available?.reason==='installed_ahead'">Установленная версия новее опубликованного релиза; понижение версии недоступно.</p>
       <p v-else-if="data.host.available&&!data.host.available.update">Установлена актуальная версия.</p>
       <p v-if="['forward_required','recovery_required'].includes(data.host.phase)" class="err">Автоматические повторные попытки остановлены. Нужна диагностика владельцем VPS через независимый CLI. Не восстанавливайте старую БД поверх новых данных.</p>
       <h2>История обновлений</h2><div class="table-wrap"><table><thead><tr><th>Время</th><th>Версия</th><th>Состояние</th><th>Ошибка</th></tr></thead><tbody><tr v-for="e in data.host.history.slice().reverse()" :key="e.operation_id"><td>{{fmt(e.finished_at)}}</td><td>{{short(e.old)}} → {{short(e.target)}}</td><td>{{label(e.phase)}}</td><td>{{e.error||'—'}}</td></tr></tbody></table></div>
