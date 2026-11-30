@@ -26,8 +26,32 @@ async function request(context,path,method='GET',data,status=200){
 async function mutation(page,path,method,button,status){
   const pending=page.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()===method)
   await button.click()
-  assert.equal((await pending).status(),status,method+' '+path)
+  const response=await pending
+  assert.equal(response.status(),status,method+' '+path)
+  return response.json()
 }
+
+// Poll the actual request receipt, not a string that may be absent from DOM.
+// Keep the original three-minute deadline; report only typed synthetic status.
+async function waitReceipt(path,id,field,expected){
+  const deadline=Date.now()+180000
+  let summary={}
+  while(Date.now()<deadline){
+    const data=await request(admin,path)
+    const h=data.host
+    summary={request_matches:h.request_id===id,state:h[field],error:h.error||null,
+      mailbox_matches:data.request?.request_id===id,inventory:data.inventory_status,
+      copies:data.copies?.length}
+    if(h.request_id===id){
+      if(h[field]===expected)return data
+      if(['failed','rolled_back','forward_required','recovery_required'].includes(h[field]))
+        throw Error('Host operation failed: '+JSON.stringify(summary))
+    }
+    await new Promise(resolve=>setTimeout(resolve,2000))
+  }
+  throw Error('Host receipt deadline: '+JSON.stringify(summary))
+}
+
 try{
   const page=await admin.newPage()
   await login(page,'',password)
@@ -41,12 +65,14 @@ try{
   const policy=(await request(admin,'/backups')).policy
   assert.equal(policy.enabled,false)
   assert.equal(policy.keep,2)
-  await mutation(page,'/api/backups/create','POST',backup.getByRole('button',{name:'Создать резервную копию'}),202)
-  await backup.getByText('Изолированное восстановление успешно',{exact:true}).first().waitFor({timeout:180000})
+  const created=await mutation(page,'/api/backups/create','POST',backup.getByRole('button',{name:'Создать резервную копию'}),202)
+  const data=await waitReceipt('/backups',created.id,'status','success')
+  assert.equal(data.inventory_status,'available')
+  assert.ok(data.copies.some(c=>c.id===created.id&&c.verified))
+  await backup.getByText('Изолированное восстановление успешно',{exact:true}).first().waitFor({timeout:30000})
   await backup.getByText('Операция завершена',{exact:true}).waitFor({timeout:30000})
-  const data=await request(admin,'/backups')
   assert.equal(data.host.status,'success')
-  const copy=data.copies[0]
+  const copy=data.copies.find(c=>c.id===created.id)
   assert.ok(copy.verified)
   assert.match(copy.sha256,/^[a-f0-9]{64}$/)
   assert.ok(copy.bytes>0&&copy.bytes<=32*1024*1024,'small synthetic backup bound')
@@ -64,8 +90,9 @@ try{
     for await(const chunk of createReadStream(path))hash.update(chunk)
     assert.equal(hash.digest('hex'),copy.sha256)
   }finally{await download.delete()}
-  await mutation(page,'/api/backups/verify','POST',row.getByRole('button',{name:'Проверить',exact:true}),202)
-  await row.getByText(/Повторная проверка: Успешно/).waitFor({timeout:180000})
+  const verified=await mutation(page,'/api/backups/verify','POST',row.getByRole('button',{name:'Проверить',exact:true}),202)
+  await waitReceipt('/backups',verified.id,'status','success')
+  await row.getByText(/Повторная проверка: Успешно/).waitFor({timeout:30000})
   assert.equal((await request(admin,'/backups')).host.status,'success')
   await page.reload()
   await page.getByRole('button',{name:'Резервные копии',exact:true}).click()
@@ -73,9 +100,9 @@ try{
   console.log('ADMIN_BROWSER_BACKUP_POLICY_CREATE_DOWNLOAD_VERIFY_OK')
   await page.getByRole('button',{name:'Обновления',exact:true}).click()
   const updates=page.locator('section.updates')
-  await mutation(page,'/api/updates/check','POST',updates.getByRole('button',{name:'Проверить обновления',exact:true}),202)
-  await updates.locator('.phase').getByText('Версия проверена',{exact:true}).waitFor({timeout:180000})
-  const result=await request(admin,'/updates')
+  const checked=await mutation(page,'/api/updates/check','POST',updates.getByRole('button',{name:'Проверить обновления',exact:true}),202)
+  const result=await waitReceipt('/updates',checked.id,'phase','checked')
+  await updates.locator('.phase').getByText('Версия проверена',{exact:true}).waitFor({timeout:30000})
   assert.equal(result.host.phase,'checked')
   const offer=result.host.available
   assert.ok(offer)

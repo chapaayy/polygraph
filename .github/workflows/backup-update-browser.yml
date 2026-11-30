@@ -34,6 +34,22 @@ jobs:
         run: |
           export POLYGRAPH_TEST_ADMIN_PASSWORD="$(sudo cat /run/polygraph-bootstrap/initial-admin-password)"
           node tests/integration/backup-update-browser.mjs
+      - name: Bounded backup and updater failure diagnostics
+        if: failure()
+        run: |
+          sudo systemctl show polygraph-backup.service polygraph-backup.timer polygraph-updater.service polygraph-updater.timer -p Id -p ActiveState -p SubState -p Result -p ExecMainStatus -p LastTriggerUSec -p NextElapseUSecMonotonic || true
+          sudo python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for name in ("backup-state.json","updater-state.json","guard.json"):
+              try:
+                  with (Path("/run/polygraph-host")/name).open("rb") as f: raw=f.read(65537)
+                  if len(raw)>65536: raise ValueError("state bound")
+                  d=json.loads(raw)
+                  print(name,{k:d.get(k) for k in ("status","phase","error","request_id","operation_id","action","started_at","finished_at","guard_refresh","allowed")})
+              except Exception as exc: print(name,type(exc).__name__)
+          PY
+          sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -v ON_ERROR_STOP=1 -c "SELECT request_id,action FROM backup_control; SELECT request_id,action FROM update_control;" || true
       - name: Stop test deployment
         if: always()
         run: sudo systemctl stop polygraph.service || true
