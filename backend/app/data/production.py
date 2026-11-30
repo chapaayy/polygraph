@@ -208,7 +208,7 @@ class ProductionStore:
             for row in rows:
                 result.append({"sheet":row["sheet"]["name"],"row":row["row_no"],"operation_id":row["operation_id"],
                    "fields":[{"index":c["index"],"label":heading(c["header"]) or ("Ручной план из Excel" if i==0 else f"Столбец {c['index']}"),
-                              "cell":row["cells"][i]} for i,c in enumerate(row["sheet"]["columns"])]})
+                              "header":c["header"],"cell":row["cells"][i]} for i,c in enumerate(row["sheet"]["columns"])]})
             return {"projection":projection,"total":total,"offset":offset,"observations":result}
 
     def history(self,scope,product,offset=0,limit=20):

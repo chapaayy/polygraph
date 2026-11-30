@@ -29,3 +29,5 @@ One product per selected scope, all source fields displayed as distinct observed
 
 ### Export row units
 Observation unit preserves each raw coordinate and source typed cell; product unit preserves a scalar if all observed values agree, otherwise labels each value by original sheet/row coordinate; order unit labels divergent values by product number and always labels quantity per product when >1 product. No automatic summation. Optional observation_count/product_count columns explicitly describe cardinality. A report that exceeds XLSX cell length or bounded payload is rejected, not silently truncated; use narrower filters or observation unit. Current-view query shares the ProductionStore predicates and stable reference date within one PG read snapshot.
+
+- Unknown source columns are selectable using stable header/index keys; blank-header columns only offered when a nonempty observed value exists in that scope. Completely empty extra columns ignored in export catalog. Full original header typed cell retained in observation detail; no schema rewrite. Catalog bound 256, existing row/cell/byte budgets unchanged.

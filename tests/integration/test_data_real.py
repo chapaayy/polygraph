@@ -719,3 +719,28 @@ class RealSync(unittest.TestCase):
         self.assertIn(" | ",multi["cells"]["quantity"]["value"])
         self.assertEqual(sum(int(r["cells"]["product_count"]["value"]) for r in report["rows"]),32)
         self.assertEqual(sum(int(r["cells"]["observation_count"]["value"]) for r in report["rows"]),33)
+
+
+    def test_export_unknown_named_and_nonempty_unnamed_columns(self):
+        import io
+        from backend.app.data.export import ExportStore,original,unknown_key
+        from backend.app.data.xlsx_export import render
+        self.headers=tuple(self.headers)+("Дополнительное поле",None,None)
+        self.values=[tuple(v)+("0000123", "без заголовка",None) if i==0 else tuple(v)+(None,None,None)
+                     for i,v in enumerate(self.values)]
+        self.first()
+        store=ExportStore(self.manager)
+        fields=store.columns(self.scope)
+        named=unknown_key(19,"Дополнительное поле")
+        unnamed=unknown_key(20,"")
+        self.assertIn(named,fields)
+        self.assertIn(unnamed,fields)
+        self.assertNotIn(unknown_key(21,""),fields)
+        config=original()
+        config["filters"]={"search":"000900001","presence":"all"}
+        config["columns"]=[{"key":k,"label":fields[k],"width":25,"format":"auto"} for k in (named,unnamed)]
+        report=store.collect(self.scope,config)
+        self.assertEqual(report["total"],1)
+        wb=load_workbook(io.BytesIO(render(report)))
+        try:self.assertEqual((wb.active["A2"].value,wb.active["B2"].value),("0000123","без заголовка"))
+        finally:wb.close()

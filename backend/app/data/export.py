@@ -50,7 +50,7 @@ def normalize_config(config,fields=FIELDS):
         if type(selected) is not list or len(selected)>1000:raise ValueError("selection")
         selected=list(dict.fromkeys(str(uuid(v)) for v in selected))
     cols=config["columns"]
-    if type(cols) is not list or not 1<=len(cols)<=128:raise ValueError("columns")
+    if type(cols) is not list or not 1<=len(cols)<=256:raise ValueError("columns")
     seen=set()
     for c in cols:
         if type(c) is not dict or set(c)!={"key","label","width","format"} or c["key"] not in fields or c["key"] in seen:raise ValueError("unknown or duplicate column")
@@ -116,20 +116,36 @@ def aggregate(cells,labels=None,force_context=False):
 def catalog(store,scope,conn):
     result=dict(FIELDS)
     # Scope-local unknown fields by original column index and header label.
-    schemas=conn.execute("""SELECT DISTINCT ss.id,ss.layout FROM scope_product_state st
+    schemas=conn.execute("""SELECT DISTINCT v.schema_id FROM scope_product_state st
         JOIN operation_observations ob ON ob.product_id=st.product_id AND ob.projection_id=st.last_projection_id
-        JOIN source_row_versions v ON v.id=ob.row_version_id JOIN source_schemas ss ON ss.id=v.schema_id
+        JOIN source_row_versions v ON v.id=ob.row_version_id
         WHERE st.scope_id=%s LIMIT 33""",(scope,)).fetchall()
     if len(schemas)>32:raise ExportLimit("too_many_source_schemas")
     from .xlsx import heading
     for schema in schemas:
-        for sheet in schema["layout"]["sheets"]:
+        sid=schema["schema_id"]
+        layout=conn.execute("SELECT layout FROM source_schemas WHERE id=%s",(sid,)).fetchone()["layout"]
+        for sheet_no,sheet in enumerate(layout["sheets"],1):
+            unnamed=[]
             for i,c in enumerate(sheet["columns"]):
                 label=heading(c["header"])
                 if i==0 or label in SOURCE_FIELDS.values() or label in ("Номер","Заявка"):continue
-                if not label:continue
+                if not label:
+                    unnamed.append(i+1);continue
                 result[unknown_key(c["index"],label)]="1С: "+label[:100]+" ["+str(c["index"])+"]"
-                if len(result)>128:raise ExportLimit("too_many_columns")
+            if unnamed:
+                # A blank header with real observed values is an available
+                # field. Completely empty trailing columns are not.
+                used=conn.execute("""SELECT DISTINCT x.idx FROM scope_product_state st
+                    JOIN operation_observations ob ON ob.product_id=st.product_id AND ob.projection_id=st.last_projection_id
+                    JOIN source_row_versions v ON v.id=ob.row_version_id
+                    CROSS JOIN LATERAL jsonb_array_elements(v.cells) WITH ORDINALITY AS x(cell,idx)
+                    WHERE st.scope_id=%s AND v.schema_id=%s AND v.sheet_no=%s AND x.idx=ANY(%s::bigint[])
+                      AND coalesce(production_value(x.cell),'')<>''""",(scope,sid,sheet_no,unnamed)).fetchall()
+                for r in used:
+                    index=sheet["columns"][r["idx"]-1]["index"]
+                    result[unknown_key(index,"")]="1С: Столбец "+str(index)+" (без заголовка)"
+            if len(result)>256:raise ExportLimit("too_many_columns")
     return result
 
 def local_cells(row,comment):
@@ -142,10 +158,11 @@ def local_cells(row,comment):
         "plan_kind":typed(row["plan_kind"]),"comment":typed(comment),"completion":typed(completion_label(row))}
 
 def observation_cells(o):
+    from .xlsx import heading
     reverse={v:k for k,v in SOURCE_FIELDS.items()}
     result={}
     for i,f in enumerate(o["fields"]):
-        label=f["label"].strip()
+        label=heading(f["header"])
         if i==0:result["raw_plan"]=f["cell"]
         elif label in reverse:result[reverse[label]]=f["cell"]
         elif label not in ("Номер","Заявка"):result[unknown_key(f["index"],label)]=f["cell"]
