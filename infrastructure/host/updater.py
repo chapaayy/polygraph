@@ -18,7 +18,7 @@ from infrastructure.host.preflight import check,validate_tree,docker_root
 from infrastructure.host.backup import sync_dir,write_json
 from infrastructure.host.backup_service import replace
 from infrastructure.host.full_backup import run as backup_run,read_json,remove_tree,secure_dir
-from infrastructure.host.release_source import available,sha,prepare,verify_release,command,REPO,MAX_GIT,MAX_SOURCE
+from infrastructure.host.release_source import available,sha,prepare,verify_release,command,REPO,MAX_GIT,MAX_SOURCE,GitHubNetworkError
 OUT=Path("/run/polygraph-host")
 NAME="updater-state.json"
 LOCK=Path("/run/polygraph-updater")
@@ -82,6 +82,7 @@ class Updater:
             self.state["available"]=available(read_config(self.config)["RELEASE_ID"])
             self.state["current"]=read_config(self.config)["RELEASE_ID"]
             self.finish("checked")
+        except GitHubNetworkError as exc:self.finish("failed",exc.code)
         except Exception as exc:self.finish("failed",type(exc).__name__)
 
     def dc(self,release,*args,config=None,**kw):

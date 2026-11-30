@@ -8,6 +8,7 @@ on:
       - 'frontend/src/BackupPanel.vue'
       - 'frontend/src/UpdatePanel.vue'
       - 'infrastructure/host/updater.py'
+      - 'infrastructure/host/release_source.py'
       - 'backend/app/update_api.py'
   workflow_dispatch:
 permissions:

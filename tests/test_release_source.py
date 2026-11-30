@@ -1,7 +1,8 @@
 """Release-selection unit tests: fake API responses, not GitHub runtime acceptance."""
 import unittest
+import socket,ssl
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError,URLError
 
 from infrastructure.host import release_source as source
 
@@ -31,6 +32,23 @@ class ReleaseSelectionTests(unittest.TestCase):
     def call(self,api,current=OLD):
         with patch.object(source,"github",side_effect=lambda path:api[path]):
             return source.available(current)
+
+    def test_network_errors_are_safe_and_bounded(self):
+        for cause,code,attempts in (
+            (socket.gaierror(socket.EAI_AGAIN,"example"),"github_dns",3),
+            (ssl.SSLCertVerificationError("example"),"github_tls_certificate",1),
+            (TimeoutError("example"),"github_timeout",3),
+        ):
+            with self.subTest(code=code),patch.object(source.urllib.request,"urlopen",side_effect=URLError(cause)) as call,patch.object(source.time,"sleep"):
+                with self.assertRaises(source.GitHubNetworkError) as caught:source.github("/releases/latest")
+                self.assertEqual(str(caught.exception),code)
+                self.assertEqual(call.call_count,attempts)
+                self.assertTrue(all(0<x.kwargs["timeout"]<=20 for x in call.call_args_list))
+
+    def test_actual_http_404_is_preserved(self):
+        with patch.object(source.urllib.request,"urlopen",side_effect=HTTPError("https://api.github.com",404,"missing",{},None)) as call:
+            self.assertEqual(source.available(OLD)["reason"],"no_release")
+            call.assert_called_once()
 
     def test_selects_published_commit_not_main(self):
         offer=self.call(responses())

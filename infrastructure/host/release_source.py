@@ -1,5 +1,5 @@
 """Trusted main-only GitHub source, pinned object identity and bounded extraction."""
-import hashlib,json,os,re,stat,subprocess,tarfile,time,urllib.request,urllib.error
+import errno,hashlib,json,os,re,socket,ssl,stat,subprocess,tarfile,time,urllib.request,urllib.error
 from pathlib import Path
 from backend.app.storage.catalog import MIB
 from backend.app.storage.host import measure_tree
@@ -14,13 +14,45 @@ def sha(value):
     if not isinstance(value,str) or not re.fullmatch("[a-f0-9]{40}",value):raise ValueError("release SHA")
     return value
 
+class GitHubNetworkError(RuntimeError):
+    def __init__(self,code):
+        self.code=code
+        super().__init__(code)
+
+def github_error(reason):
+    if isinstance(reason,ssl.SSLCertVerificationError):return "github_tls_certificate",False
+    if isinstance(reason,ssl.SSLError):return "github_tls",False
+    if isinstance(reason,socket.gaierror):return "github_dns",reason.errno==socket.EAI_AGAIN
+    if isinstance(reason,TimeoutError):return "github_timeout",True
+    if isinstance(reason,OSError) and reason.errno in (errno.ECONNRESET,errno.ECONNREFUSED,errno.EHOSTUNREACH,errno.ENETUNREACH,errno.EPIPE):
+        return "github_connection",True
+    return "github_network",False
+
 def github(path):
     req=urllib.request.Request(API+path,headers={"Accept":"application/vnd.github+json","User-Agent":"polygraph-host-updater"})
-    with urllib.request.urlopen(req,timeout=20) as r:
-        if not r.url.startswith(API+"/"):raise RuntimeError("unexpected GitHub response")
-        raw=r.read(2*MIB+1)
-    if len(raw)>2*MIB:raise RuntimeError("release metadata bound")
-    return json.loads(raw)
+    deadline=time.monotonic()+20
+    for attempt in range(3):
+        try:
+            remaining=deadline-time.monotonic()
+            if remaining<=0:raise GitHubNetworkError("github_timeout")
+            with urllib.request.urlopen(req,timeout=remaining) as r:
+                if not r.url.startswith(API+"/"):raise RuntimeError("unexpected GitHub response")
+                raw=r.read(2*MIB+1)
+            if len(raw)>2*MIB:raise RuntimeError("release metadata bound")
+            return json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (429,502,503,504):raise
+            code,retry="github_http_"+str(exc.code),True
+            exc.close()
+        except urllib.error.URLError as exc:
+            code,retry=github_error(exc.reason)
+        except (TimeoutError,ConnectionError,ssl.SSLError) as exc:
+            code,retry=github_error(exc)
+        delay=.5*(attempt+1)
+        if not retry or attempt==2 or time.monotonic()+delay>=deadline:
+            raise GitHubNetworkError(code) from None
+        time.sleep(delay)
+
 
 def release_commit(release):
     # Publication is the explicit production-acceptance boundary. Require an
