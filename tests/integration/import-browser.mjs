@@ -6,8 +6,9 @@ page.on('response',r=>{if(r.url().includes('/api/')&&r.status()>=400)console.log
 const fixture=process.env.POLYGRAPH_TEST_XLSX
 try {
   await page.goto('https://localhost')
-  await page.getByLabel('Пароль администратора').fill(process.env.POLYGRAPH_TEST_ADMIN_PASSWORD)
+  await page.getByLabel('Пароль',{exact:true}).fill(process.env.POLYGRAPH_TEST_ADMIN_PASSWORD)
   await page.getByRole('button',{name:'Войти',exact:true}).click()
+  await page.getByRole('button',{name:'Импорт',exact:true}).click()
   await page.getByRole('heading',{name:'Импорт выгрузки 1С'}).waitFor()
   await page.getByLabel('Название',{exact:true}).fill('UI test source')
   const sourceResponse=page.waitForResponse(r=>r.url().endsWith('/api/imports/sources')&&r.request().method()==='POST')

@@ -504,7 +504,9 @@ class RealSync(unittest.TestCase):
         self.assertEqual(updated["priority"],7)
         self.assertEqual(updated["manual_status"],"manual")
         self.assertEqual(updated["assignment"],"employee")
-        self.assertEqual(updated["fields"]["deadline"],["2026-12-01"])
+        self.assertEqual(updated["fields"]["deadline"],["2026-12-01T00:00:00"])
+        # Raw Excel datetime is retained, independently of manual date.
+        self.assertEqual(updated["plan_date"],today)
         self.assertTrue(store.history(self.scope,a["product_id"])["local"])
         settings={"columns":[{"key":"number","width":150,"visible":True},{"key":"plan","width":100,"visible":False}],
                   "sort":"number","direction":"desc","group":"order","scope":str(self.scope)}

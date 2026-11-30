@@ -1,0 +1,158 @@
+<script setup lang="ts">
+import {ref,computed,onMounted} from 'vue'
+const props=defineProps<{canPlan:boolean}>()
+type Column={key:string,label:string,width:number,visible:boolean}
+type Scope={scope_id:string,name:string,scope_key:string,revision:number|null,source_at:string|null}
+type Row={product_id:string,last_projection_id:string,number:string,order_key:string,presence:string,plan_kind:string,plan_date:string|null,plan_note:string|null,priority:number|null,first_seen:string,last_seen:string,local_revision:number,observed_source_at:string,observed_coverage:string,fields:Record<string,string[]>,operation_count:number,sample_count:number,group_key:string|null}
+type Result={total:number,rows:Row[],columns:{key:string,label:string}[],current:{revision:number,source_at:string,coverage:string}|null}
+type Preferences={revision:number,settings:{columns:{key:string,width:number,visible:boolean}[],sort:string,direction:string,group:string,scope:string|null}|null}
+type Cell={kind:string,value?:unknown,expression?:string,cached?:Cell,number_format?:string,excel_serial?:string}
+type Observation={sheet:string,row:number,fields:{index:number,label:string,cell:Cell}[]}
+type Observations={projection:string,total:number,offset:number,observations:Observation[]}
+type EventItem={id:string,kind:string,before_value:{projection?:string,fields?:string[],presence?:string}|null,after_value:{projection?:string,fields?:string[],presence?:string}|null,detected_at:string,source_at:string,actor:string}
+type History={events:EventItem[],local:{revision:number,actor:string,state:Record<string,unknown>,changed_at:string}[],comments:{id:string,actor:string,body:string,created_at:string}[]}
+const scope=ref(''),scopes=ref<Scope[]>([]), rows=ref<Row[]>([]), columns=ref<Column[]>([]), total=ref(0),offset=ref(0),limit=ref(30)
+const search=ref(''),presence=ref('present'),plan=ref('all'),deadline=ref('all'),manager=ref(''),client=ref(''),operation=ref(''),status=ref('')
+const sort=ref('plan'),direction=ref('asc'),group=ref('none'),revision=ref(0),saved=ref<Preferences['settings']>(null)
+const current=ref<Result['current']>(null),loading=ref(false),error=ref(''),notice=ref(''),settingsOpen=ref(false)
+const selected=ref<Record<string,number>>({}),editing=ref<{product_id:string,revision:number}[]>([]),editKind=ref('date'),editDate=ref(''),editNote=ref(''),planDialog=ref<HTMLDialogElement|null>(null)
+const detailDialog=ref<HTMLDialogElement|null>(null),detailRow=ref<Row|null>(null),detailTab=ref('observations'),obs=ref<Observations|null>(null),hist=ref<History|null>(null),obsOffset=ref(0),histOffset=ref(0),detailError=ref(''),comment=ref('')
+const detailLoading=ref(false),saving=ref(false)
+let requestGeneration=0
+const visible=computed(()=>columns.value.filter(c=>c.visible))
+const selectionCount=computed(()=>Object.keys(selected.value).length)
+const allSelected=computed(()=>rows.value.length>0&&rows.value.every(r=>Object.hasOwn(selected.value,r.product_id)))
+const dateOptions=[['all','Все'],['today','Сегодня'],['tomorrow','Завтра'],['overdue','Просрочено'],['none','Нет точной даты']]
+const groupOptions=[['none','Без группировки'],['order','Заявка'],['plan','Ручной план'],['deadline','Срок 1С'],['manager','Менеджер'],['operation','Операция'],['presence','Присутствие']]
+const eventNames:Record<string,string>={first_seen:'Появление позиции',returned:'Возвращение в выгрузку',missing:'Нет в полной выгрузке',observations_changed:'Изменение данных 1С'}
+async function api<T>(url:string,method='GET',body?:unknown):Promise<T>{
+  const r=await fetch('/api'+url,{method,headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})
+  if(!r.ok){const v=await r.json().catch(()=>({detail:'HTTP '+r.status}));throw Error(r.status===409?'Данные изменились. Обновите таблицу и повторите действие.':typeof v.detail==='string'?v.detail:'Проверьте параметры')}
+  return r.json() as Promise<T>
+}
+function fail(e:unknown){error.value=e instanceof Error?e.message:'Сервис недоступен'}
+function defaultWidth(key:string){return ['client','template','order'].includes(key)?210:['operation','next_operation','manager','operation_status'].includes(key)?155:120}
+function mergeColumns(incoming:Result['columns']){
+  const previous=columns.value.length?columns.value:saved.value?.columns||[]
+  const labels=new Map(incoming.map(x=>[x.key,x.label]))
+  const merged:Column[]=previous.filter(c=>labels.has(c.key)).map(c=>({...c,label:labels.get(c.key)!}))
+  for(const c of incoming)if(!merged.some(x=>x.key===c.key))merged.push({...c,width:defaultWidth(c.key),visible:!['first_seen','last_seen'].includes(c.key)})
+  columns.value=merged
+}
+async function load(reset=false){
+  if(reset){offset.value=0;selected.value={}}
+  if(!scope.value){rows.value=[];total.value=0;current.value=null;return}
+  const seq=++requestGeneration;loading.value=true;error.value=''
+  try{
+    const q=new URLSearchParams({scope:scope.value,search:search.value,presence:presence.value,plan:plan.value,deadline:deadline.value,manager:manager.value,client:client.value,operation:operation.value,status:status.value,sort:sort.value,direction:direction.value,group:group.value,limit:String(limit.value),offset:String(offset.value)})
+    const r=await api<Result>('/production?'+q)
+    if(seq!==requestGeneration)return
+    rows.value=r.rows;total.value=r.total;current.value=r.current;mergeColumns(r.columns)
+    if(!r.rows.length&&offset.value>0&&r.total>0){offset.value=Math.floor((r.total-1)/limit.value)*limit.value;await load()}
+  }catch(e){if(seq===requestGeneration)fail(e)}finally{if(seq===requestGeneration)loading.value=false}
+}
+async function init(){
+  try{
+    const p=await api<Preferences>('/preferences');saved.value=p.settings;revision.value=p.revision
+    if(p.settings){sort.value=p.settings.sort;direction.value=p.settings.direction;group.value=p.settings.group}
+    scopes.value=await api<Scope[]>('/production/scopes')
+    scope.value=scopes.value.find(s=>s.scope_id===p.settings?.scope)?.scope_id||scopes.value[0]?.scope_id||''
+    await load()
+  }catch(e){fail(e)}
+}
+function dateDisplay(v:string|null|undefined){if(!v)return '—';const m=/^(\d{4})-(\d{2})-(\d{2})(?:T(.*))?$/.exec(v);return m?m[3]+'.'+m[2]+'.'+m[1]+(m[4]&&m[4]!=='00:00:00'?' '+m[4]:''):v}
+function cellValue(r:Row,k:string):string{
+  if(k==='number')return r.number;if(k==='order')return r.order_key
+  if(k==='plan')return r.plan_kind==='date'?dateDisplay(r.plan_date):r.plan_kind==='note'?r.plan_note||'—':r.plan_kind==='cleared'?'Не назначен (очищен)':'Не назначен'
+  if(k==='presence')return r.presence==='absent'?'Нет в полной выгрузке':'В выгрузке'
+  if(k==='priority')return r.priority===null?'—':String(r.priority)
+  if(k==='first_seen'||k==='last_seen')return new Date(r[k]).toLocaleString('ru-RU',{timeZone:'Europe/Samara'})
+  const values=r.fields[k]||[]
+  return values.length?values.map(v=>['source_date','deadline','production_since'].includes(k)?dateDisplay(v):v).join(' · '):'—'
+}
+function groupLabel(r:Row){if(!r.group_key)return 'Без значения';if(group.value==='presence')return r.group_key==='absent'?'Нет в полной выгрузке':'В выгрузке';if(group.value==='plan'||group.value==='deadline')return dateDisplay(r.group_key);return r.group_key}
+function sortBy(k:string){if(sort.value===k)direction.value=direction.value==='asc'?'desc':'asc';else{sort.value=k;direction.value='asc'}void load(true)}
+function toggle(r:Row){if(Object.hasOwn(selected.value,r.product_id)){delete selected.value[r.product_id];return}if(selectionCount.value>=100){notice.value='Можно выбрать не более 100 позиций';return}selected.value[r.product_id]=r.local_revision}
+function toggleAll(){if(allSelected.value){for(const r of rows.value)delete selected.value[r.product_id]}else for(const r of rows.value)if(!Object.hasOwn(selected.value,r.product_id)&&selectionCount.value<100)selected.value[r.product_id]=r.local_revision}
+function page(delta:number){offset.value=Math.max(0,offset.value+delta);void load()}
+function move(i:number,delta:number){const j=i+delta;if(j<0||j>=columns.value.length)return;const [c]=columns.value.splice(i,1);columns.value.splice(j,0,c)}
+function resize(e:PointerEvent,c:Column){
+  e.preventDefault();e.stopPropagation();const start=e.clientX,width=c.width
+  const onmove=(ev:PointerEvent)=>{c.width=Math.max(70,Math.min(600,Math.round(width+ev.clientX-start)))}
+  const end=()=>{window.removeEventListener('pointermove',onmove);window.removeEventListener('pointerup',end);window.removeEventListener('pointercancel',end)}
+  window.addEventListener('pointermove',onmove);window.addEventListener('pointerup',end);window.addEventListener('pointercancel',end)
+}
+async function saveSettings(){
+  try{
+    const settings={columns:columns.value.map(c=>({key:c.key,width:Math.max(70,Math.min(600,Math.round(c.width||120))),visible:c.visible})),sort:sort.value,direction:direction.value,group:group.value,scope:scope.value||null}
+    const p=await api<Preferences>('/preferences','PUT',{revision:revision.value,settings});revision.value=p.revision;saved.value=p.settings;notice.value='Настройки сохранены';settingsOpen.value=false
+  }catch(e){fail(e)}
+}
+function openPlan(r?:Row){
+  editing.value=r?[{product_id:r.product_id,revision:r.local_revision}]:Object.entries(selected.value).map(([product_id,revision])=>({product_id,revision}))
+  if(!editing.value.length)return
+  editKind.value=r?.plan_kind==='note'?'note':'date';editDate.value=r?.plan_date||'';editNote.value=r?.plan_note||''
+  planDialog.value?.showModal()
+}
+async function submitPlan(){
+  saving.value=true;error.value=''
+  try{
+    await api('/production/plans','POST',{items:editing.value,kind:editKind.value,plan_date:editKind.value==='date'?editDate.value:null,note:editKind.value==='note'?editNote.value:null})
+    planDialog.value?.close();selected.value={};notice.value='План сохранён';await load()
+  }catch(e){fail(e);planDialog.value?.close();selected.value={};await load();error.value='Не удалось сохранить: данные могли измениться. Проверьте актуальные редакции.'}finally{saving.value=false}
+}
+async function openDetail(r:Row){detailRow.value=r;detailTab.value='observations';obsOffset.value=0;histOffset.value=0;obs.value=null;hist.value=null;detailError.value='';comment.value='';detailDialog.value?.showModal();await loadObs()}
+async function loadObs(projection?:string,delta=0){
+  if(!detailRow.value)return;detailLoading.value=true;detailError.value=''
+  try{obsOffset.value=Math.max(0,obsOffset.value+delta);const q=new URLSearchParams({scope:scope.value,offset:String(obsOffset.value),limit:'5'});if(projection)q.set('projection',projection);obs.value=await api<Observations>('/production/'+detailRow.value.product_id+'/observations?'+q);detailTab.value='observations'}catch(e){detailError.value=e instanceof Error?e.message:'Ошибка'}finally{detailLoading.value=false}
+}
+async function loadHistory(delta=0){
+  if(!detailRow.value)return;detailTab.value='history';detailLoading.value=true;detailError.value=''
+  try{histOffset.value=Math.max(0,histOffset.value+delta);hist.value=await api<History>('/production/'+detailRow.value.product_id+'/history?'+new URLSearchParams({scope:scope.value,offset:String(histOffset.value),limit:'20'}))}catch(e){detailError.value=e instanceof Error?e.message:'Ошибка'}finally{detailLoading.value=false}
+}
+async function addComment(){if(!detailRow.value||!comment.value.trim())return;try{await api('/production/'+detailRow.value.product_id+'/comments','POST',{body:comment.value});comment.value='';histOffset.value=0;await loadHistory()}catch(e){detailError.value=e instanceof Error?e.message:'Ошибка'}}
+function rawValue(v:Cell){if(v.kind==='formula')return (v.expression||'')+' (кэш: '+(v.cached?rawValue(v.cached):'нет')+')';return v.value===undefined?v.kind==='missing'?'Отсутствует':'—':String(v.value)}
+function showProjection(projection:string){obsOffset.value=0;void loadObs(projection)}
+onMounted(init)
+</script>
+<template>
+  <section class="production">
+    <div class="heading"><h1>Производство</h1><span class="muted" v-if="current">Ревизия {{current.revision}} · {{new Date(current.source_at).toLocaleString('ru-RU',{timeZone:'Europe/Samara'})}} · {{current.coverage}}</span></div>
+    <p v-if="error" class="err" role="alert">{{error}}</p><p v-if="notice" role="status" class="muted">{{notice}}</p>
+    <form class="toolbar" @submit.prevent="load(true)">
+      <label class="sr-only" for="prod-scope">Источник</label><select id="prod-scope" aria-label="Источник" v-model="scope" @change="load(true)"><option value="" disabled>Источник</option><option v-for="s in scopes" :key="s.scope_id" :value="s.scope_id">{{s.name}} — {{s.scope_key}}</option></select>
+      <input v-model="search" aria-label="Поиск продукции" placeholder="Номер, заявка, клиент…" maxlength="200">
+      <button type="submit">Найти</button>
+      <label>Присутствие<select v-model="presence" aria-label="Присутствие" @change="load(true)"><option value="present">В выгрузке</option><option value="absent">Нет в полной</option><option value="all">Все</option></select></label>
+      <label>Ручной план<select v-model="plan" aria-label="Фильтр ручного плана" @change="load(true)"><option v-for="d in dateOptions" :key="d[0]" :value="d[0]">{{d[1]}}</option><option value="note">Пометка / месяц</option></select></label>
+      <label>Срок 1С<select v-model="deadline" aria-label="Фильтр срока 1С" @change="load(true)"><option v-for="d in dateOptions" :key="d[0]" :value="d[0]">{{d[1]}}</option></select></label>
+      <label>Группировка<select v-model="group" aria-label="Группировка" @change="load(true)"><option v-for="g in groupOptions" :key="g[0]" :value="g[0]">{{g[1]}}</option></select></label>
+      <button type="button" @click="settingsOpen=!settingsOpen">Колонки и вид</button>
+      <button type="button" @click="load()">Обновить</button>
+      <details class="filters"><summary>Дополнительные фильтры</summary><div class="filter-grid"><input v-model="manager" aria-label="Менеджер" placeholder="Менеджер" maxlength="200"><input v-model="client" aria-label="Контрагент" placeholder="Контрагент" maxlength="200"><input v-model="operation" aria-label="Операция" placeholder="Операция" maxlength="200"><input v-model="status" aria-label="Статус операции" placeholder="Статус операции" maxlength="200"><button type="submit">Применить фильтры</button></div></details>
+    </form>
+    <section v-if="settingsOpen" class="settings">
+      <h2>Настройки таблицы</h2><div class="settings-sort"><label>Сортировка<select v-model="sort" aria-label="Сортировка" @change="load(true)"><option v-for="c in columns" :key="c.key" :value="c.key">{{c.label}}</option></select></label><select v-model="direction" aria-label="Направление сортировки" @change="load(true)"><option value="asc">По возрастанию</option><option value="desc">По убыванию</option></select></div>
+      <div class="column-list"><div v-for="(c,i) in columns" :key="c.key" class="column-setting"><label><input type="checkbox" v-model="c.visible"> {{c.label}}</label><input type="number" v-model.number="c.width" min="70" max="600" :aria-label="'Ширина '+c.label"><button :disabled="i===0" @click="move(i,-1)" :aria-label="'Выше '+c.label">↑</button><button :disabled="i===columns.length-1" @click="move(i,1)" :aria-label="'Ниже '+c.label">↓</button></div></div>
+      <button class="primary" :disabled="!visible.length" @click="saveSettings">Сохранить настройки</button><small class="muted">Ширину также можно менять перетаскиванием края заголовка.</small>
+    </section>
+    <div class="selection-bar" v-if="props.canPlan&&selectionCount"><span>Выбрано: {{selectionCount}}</span><button class="primary" @click="openPlan()">Назначить план</button><button @click="selected={}">Снять выбор</button></div>
+    <p v-if="loading" role="status" class="muted">Загрузка таблицы…</p>
+    <p v-if="!scopes.length&&!loading">Источников пока нет. Добавьте источник и импортируйте Excel.</p>
+    <p v-else-if="!rows.length&&!loading">Нет позиций по выбранным условиям.</p>
+    <div v-if="rows.length" class="desktop-table"><table :style="{width:(visible.reduce((sum,c)=>sum+c.width,0)+110)+'px'}"><colgroup><col v-if="props.canPlan" style="width:32px"><col v-for="c in visible" :key="c.key" :style="{width:c.width+'px'}"><col style="width:78px"></colgroup>
+      <thead><tr><th v-if="props.canPlan"><input type="checkbox" :checked="allSelected" @change="toggleAll" aria-label="Выбрать страницу"></th><th v-for="c in visible" :key="c.key"><button class="sort-head" @click="sortBy(c.key)">{{c.label}} <span v-if="sort===c.key">{{direction==='asc'?'↑':'↓'}}</span></button><span class="resize" @pointerdown="resize($event,c)"></span></th><th>Действия</th></tr></thead>
+      <tbody><template v-for="(r,i) in rows" :key="r.product_id"><tr v-if="group!=='none'&&(i===0||rows[i-1].group_key!==r.group_key)" class="group-row"><td :colspan="visible.length+(props.canPlan?2:1)">{{groupLabel(r)}}</td></tr><tr :class="{absent:r.presence==='absent',chosen:Object.hasOwn(selected,r.product_id)}"><td v-if="props.canPlan"><input type="checkbox" :checked="Object.hasOwn(selected,r.product_id)" @change="toggle(r)" :aria-label="'Выбрать '+r.number"></td><td v-for="c in visible" :key="c.key" :title="cellValue(r,c.key)"><button v-if="c.key==='number'" class="link" @click="openDetail(r)">{{r.number}}</button><button v-else-if="c.key==='plan'&&props.canPlan" class="link" @click="openPlan(r)">{{cellValue(r,c.key)}}</button><span v-else>{{cellValue(r,c.key)}}</span><small v-if="c.key==='operation'&&r.operation_count>1"> · {{r.operation_count}} набл.</small></td><td><button class="small" @click="openDetail(r)" :aria-label="'Операции и история '+r.number">Открыть</button></td></tr></template></tbody>
+    </table></div>
+    <div class="mobile-list" v-if="rows.length"><template v-for="(r,i) in rows" :key="r.product_id"><div v-if="group!=='none'&&(i===0||rows[i-1].group_key!==r.group_key)" class="mobile-group">{{groupLabel(r)}}</div><article :class="{absent:r.presence==='absent'}"><div class="mobile-top"><input v-if="props.canPlan" type="checkbox" :checked="Object.hasOwn(selected,r.product_id)" @change="toggle(r)" :aria-label="'Выбрать '+r.number"><button class="link" @click="openDetail(r)">{{r.number}}</button><span class="muted">{{cellValue(r,'presence')}}</span><button class="small" @click="openDetail(r)">Открыть</button></div><div class="mobile-dates"><div><small>Ручной план</small><button v-if="props.canPlan" class="link" @click="openPlan(r)">{{cellValue(r,'plan')}}</button><span v-else>{{cellValue(r,'plan')}}</span></div><div><small>Срок 1С</small>{{cellValue(r,'deadline')}}</div></div><div>{{cellValue(r,'client')}} · {{cellValue(r,'template')}}</div><div class="muted">{{cellValue(r,'operation')}} · {{r.operation_count}} наблюд.</div><details><summary>Колонки</summary><dl><template v-for="c in visible.filter(x=>!['number','plan','deadline'].includes(x.key))" :key="c.key"><dt>{{c.label}}</dt><dd>{{cellValue(r,c.key)}}</dd></template></dl></details></article></template></div>
+    <div class="pagination"><span>{{total?offset+1:0}}–{{Math.min(offset+limit,total)}} из {{total}}</span><button :disabled="offset===0||loading" @click="page(-limit)">Назад</button><button :disabled="offset+limit>=total||loading" @click="page(limit)">Далее</button><label>На странице<select v-model.number="limit" @change="load(true)" aria-label="Строк на странице"><option :value="20">20</option><option :value="30">30</option><option :value="50">50</option></select></label></div>
+    <dialog ref="planDialog"><form class="dialog-form" @submit.prevent="submitPlan"><h2>Ручной план · {{editing.length}} поз.</h2><label>Тип<select v-model="editKind" aria-label="Тип ручного плана"><option value="date">Дата</option><option value="note">Пометка</option><option value="cleared">Очистить</option></select></label><label v-if="editKind==='date'">Дата сдачи<input type="date" v-model="editDate" required></label><label v-if="editKind==='note'">Пометка<input v-model="editNote" maxlength="2000" required></label><p class="muted">Срок 1С не изменится.</p><div class="dialog-actions"><button type="button" @click="planDialog?.close()">Отмена</button><button class="primary" :disabled="saving">Сохранить план</button></div></form></dialog>
+    <dialog ref="detailDialog" class="detail-dialog"><div v-if="detailRow"><div class="detail-heading"><h2>{{detailRow.number}} · {{detailRow.order_key}}</h2><button @click="detailDialog?.close()">Закрыть</button></div><div class="muted">Наблюдения из {{new Date(detailRow.observed_source_at).toLocaleString('ru-RU',{timeZone:'Europe/Samara'})}} · {{detailRow.observed_coverage}}. Отсутствие не означает выполнение.</div><div class="dialog-actions"><button @click="obsOffset=0;loadObs()">Текущие операции</button><button @click="histOffset=0;loadHistory()">История</button></div><p v-if="detailError" class="err" role="alert">{{detailError}}</p><p v-if="detailLoading">Загрузка…</p>
+      <template v-if="detailTab==='observations'&&obs"><p>Наблюдений: {{obs.total}} · Проекция {{obs.projection.slice(0,8)}}</p><details v-for="o in obs.observations" :key="o.sheet+o.row" open><summary>{{o.sheet}} · строка {{o.row}}</summary><dl class="raw-fields"><template v-for="field in o.fields" :key="field.index"><dt>{{field.label}}</dt><dd>{{rawValue(field.cell)}}</dd></template></dl></details><div class="dialog-actions"><button :disabled="obsOffset===0" @click="loadObs(obs.projection,-5)">Назад</button><button :disabled="obsOffset+5>=obs.total" @click="loadObs(obs.projection,5)">Далее</button></div></template>
+      <template v-if="detailTab==='history'&&hist"><h3>Изменения 1С</h3><div v-for="e in hist.events" :key="e.id" class="event"><strong>{{eventNames[e.kind]||e.kind}}</strong> · {{new Date(e.detected_at).toLocaleString('ru-RU')}}<div>{{e.actor}} · {{e.after_value?.fields?.join(', ')}}</div><button v-if="e.before_value?.projection" @click="showProjection(e.before_value.projection)">До</button><button v-if="e.after_value?.projection" @click="showProjection(e.after_value.projection)">После</button></div><p v-if="!hist.events.length">Нет событий.</p><h3>Ручной план и локальные данные</h3><div v-for="h in hist.local" :key="h.revision" class="event">Ред. {{h.revision}} · {{h.actor}} · {{new Date(h.changed_at).toLocaleString('ru-RU')}}<div>{{h.state.plan_date||h.state.plan_note||h.state.plan_kind}}</div></div><h3>Комментарии</h3><div v-for="c in hist.comments" :key="c.id" class="event"><strong>{{c.actor}}</strong> · {{new Date(c.created_at).toLocaleString('ru-RU')}}<p>{{c.body}}</p></div><form v-if="props.canPlan" @submit.prevent="addComment"><textarea v-model="comment" aria-label="Комментарий" maxlength="4000" required></textarea><button>Добавить комментарий</button></form><div class="dialog-actions"><button :disabled="histOffset===0" @click="loadHistory(-20)">Назад</button><button :disabled="Math.max(hist.events.length,hist.local.length,hist.comments.length)<20" @click="loadHistory(20)">Далее</button></div></template>
+    </div></dialog>
+  </section>
+</template>
+<style scoped>
+.heading,.toolbar,.selection-bar,.pagination,.settings-sort,.dialog-actions,.detail-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.heading{justify-content:space-between}.toolbar{background:white;border:1px solid #d9dde1;padding:8px;margin-bottom:8px}.toolbar label{font-size:12px;display:flex;gap:4px;align-items:center}.toolbar input{max-width:240px}.filters{flex:1 0 100%;font-size:13px}.filter-grid{display:flex;flex-wrap:wrap;gap:6px;padding-top:8px}.settings{background:white;border:1px solid #d9dde1;padding:12px;margin:8px 0}.column-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:5px;margin:8px 0;max-height:300px;overflow:auto}.column-setting{display:flex;align-items:center;gap:5px;font-size:12px}.column-setting label{flex:1}.column-setting input[type=number]{width:70px}.column-setting button{padding:4px 8px}.selection-bar{padding:8px;background:#e8effb;margin-bottom:8px}.desktop-table{overflow:auto;max-height:calc(100vh - 230px);min-height:180px;border:1px solid #d3d9df;background:white}table{border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:12px}th,td{text-align:left;padding:5px 7px;border-right:1px solid #e1e4e8;border-bottom:1px solid #e1e4e8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:20px}th{position:sticky;top:0;background:#edf0f3;z-index:2;position:sticky;vertical-align:middle}.sort-head{padding:0;background:none;border:0;font-size:12px;font-weight:600;white-space:nowrap;text-align:left;width:100%;overflow:hidden;text-overflow:ellipsis}.resize{position:absolute;right:0;top:0;bottom:0;width:6px;cursor:col-resize;touch-action:none}.resize:hover{background:#7593c1}tbody tr:nth-child(even){background:#fafbfc}tbody tr:hover{background:#eff4fc}.group-row td{background:#e5e9ef;font-weight:600}.absent{color:#707780;background:#f0f1f3!important}.chosen{background:#e8effb!important}.link{border:0;background:none;padding:0;color:#2459a1;font:inherit;cursor:pointer;text-align:left;overflow:hidden;text-overflow:ellipsis;max-width:100%}.small{padding:2px 6px;font-size:12px}.pagination{margin-top:8px;font-size:13px}.pagination label{margin-left:auto}.mobile-list{display:none}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}dialog{border:1px solid #aeb8c3;border-radius:6px;width:min(95vw,440px);padding:16px;max-height:90vh;overflow:auto}dialog::backdrop{background:#1c293b55}.dialog-form{display:grid;gap:10px}.dialog-form label{display:grid;gap:5px}.detail-dialog{width:min(95vw,900px)}.detail-heading{justify-content:space-between}.raw-fields,dl{display:grid;grid-template-columns:minmax(100px,1fr) 2fr;gap:4px 10px;font-size:13px}.raw-fields dt,dt{font-weight:600}.raw-fields dd,dd{margin:0;overflow-wrap:anywhere}.event{border-bottom:1px solid #ddd;padding:8px 0;overflow-wrap:anywhere}.event p{white-space:pre-wrap}.detail-dialog textarea{display:block;width:100%;min-height:70px;margin:8px 0}@media(max-width:700px){.desktop-table{display:none}.mobile-list{display:block}.toolbar{align-items:stretch}.toolbar>select,.toolbar>input{flex:1;max-width:100%;min-width:140px}.toolbar label{flex:1 1 45%;display:grid}.mobile-list article{background:white;border:1px solid #d3d9df;padding:8px;margin-bottom:6px;overflow-wrap:anywhere;font-size:13px}.mobile-top{display:flex;align-items:center;gap:8px}.mobile-top .muted{margin-left:auto}.mobile-dates{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}.mobile-dates div{display:grid;gap:3px}.mobile-dates small{color:#667}.mobile-group{background:#e5e9ef;padding:6px;font-weight:600}.pagination label{margin-left:0}.column-list{grid-template-columns:1fr}.settings-sort{align-items:stretch}}
+</style>

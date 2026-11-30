@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import {ref,onMounted,onUnmounted,computed} from 'vue'
+const props=defineProps<{actor:string,canManageSources:boolean}>()
 type Source={source_id:string,scope_id:string,name:string,scope_key:string,source_at:string|null}
-type Job={id:string,filename:string,state:string,source_at:string,coverage:string,error_code:string|null,cleanup_pending:boolean,created_at:string,revision:number|null,summary?:{rows:number,products:number,observations:number,counts:Record<string,number>}}
+type Job={id:string,actor:string,filename:string,state:string,source_at:string,coverage:string,error_code:string|null,cleanup_pending:boolean,created_at:string,revision:number|null,summary?:{rows:number,products:number,observations:number,counts:Record<string,number>}}
 type Proposal={kind:string,date?:string,note?:string,candidates?:string[],reason?:string}
 type Plan={proposal:Proposal,initial:boolean,local_plan:{kind:string,date:string|null,note:string|null}|null}
 type Preview={token:string,status:string,errors:{code:string,sheet?:number,row?:number,product?:string}[],counts:Record<string,number>,rows:number,orders:number,products:number,observations:number,potential_duplicate_rows:number,requires_shrink_confirmation:boolean,plans:Record<string,Plan>,changes:Record<string,string[]>,details:Record<string,Record<string,{before:unknown[],after:unknown[]}>>,diff:Record<string,string[]>}
@@ -82,10 +83,10 @@ onUnmounted(()=>{alive=false;if(timer)clearInterval(timer);uploadRequest?.abort(
   <section class="import-panel">
     <h1>Импорт выгрузки 1С</h1>
     <p v-if="error" role="alert" class="err">{{error}}</p>
-    <details v-if="!sources.length" open><summary>Создать источник данных</summary>
+    <details v-if="props.canManageSources&&!sources.length" open><summary>Создать источник данных</summary>
       <form class="import-form" @submit.prevent="createSource"><label>Название<input v-model="name" required maxlength="200"></label><label>Набор выгрузки<input v-model="scopeName" required maxlength="200"></label><button :disabled="busy">Создать</button></form>
     </details>
-    <details v-else><summary>Добавить источник</summary><form class="import-form" @submit.prevent="createSource"><label>Название<input v-model="name" required maxlength="200"></label><label>Набор<input v-model="scopeName" required maxlength="200"></label><button :disabled="busy">Создать</button></form></details>
+    <details v-else-if="props.canManageSources"><summary>Добавить источник</summary><form class="import-form" @submit.prevent="createSource"><label>Название<input v-model="name" required maxlength="200"></label><label>Набор<input v-model="scopeName" required maxlength="200"></label><button :disabled="busy">Создать</button></form></details>
     <form class="import-form" @submit.prevent="upload">
       <label>Источник<select id="import-source" aria-label="Источник" v-model="scope" required><option value="" disabled>Выберите источник</option><option v-for="s in sources" :key="s.scope_id" :value="s.scope_id">{{s.name}} — {{s.scope_key}}</option></select></label>
       <label>Дата и время выгрузки (Самара)<input type="datetime-local" v-model="sourceAt" required step="60"></label>
@@ -112,7 +113,7 @@ onUnmounted(()=>{alive=false;if(timer)clearInterval(timer);uploadRequest?.abort(
       </template>
     </section>
     <h2>История загрузок</h2><button @click="loadHistory().catch(fail)">Обновить</button>
-    <div class="table-wrap"><table><thead><tr><th>Файл</th><th>Дата выгрузки</th><th>Охват</th><th>Состояние</th><th>Строки / позиции</th><th>Ревизия</th></tr></thead><tbody><tr v-for="j in history" :key="j.id"><td><button class="link" @click="openJob(j.id)">{{j.filename}}</button></td><td>{{localDate(j.source_at)}}</td><td>{{j.coverage}}</td><td>{{labels[j.state]||j.state}}<small v-if="j.error_code"> · {{explain(j.error_code)}}</small></td><td>{{j.summary?j.summary.rows+' / '+j.summary.products:'—'}}</td><td>{{j.revision??'—'}}</td></tr></tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th>Файл</th><th>Автор</th><th>Дата выгрузки</th><th>Охват</th><th>Состояние</th><th>Строки / позиции</th><th>Ревизия</th></tr></thead><tbody><tr v-for="j in history" :key="j.id"><td><button v-if="props.canManageSources||j.actor===props.actor" class="link" @click="openJob(j.id)">{{j.filename}}</button><span v-else>{{j.filename}}</span></td><td>{{j.actor}}</td><td>{{localDate(j.source_at)}}</td><td>{{j.coverage}}</td><td>{{labels[j.state]||j.state}}<small v-if="j.error_code"> · {{explain(j.error_code)}}</small></td><td>{{j.summary?j.summary.rows+' / '+j.summary.products:'—'}}</td><td>{{j.revision??'—'}}</td></tr></tbody></table></div>
     <p v-if="!history.length">Загрузок пока нет.</p><div class="actions"><button :disabled="offset===0" @click="page(-30)">Назад</button><button :disabled="history.length<30" @click="page(30)">Далее</button></div>
   </section>
 </template>
