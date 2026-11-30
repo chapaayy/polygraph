@@ -100,6 +100,20 @@ try{
   console.log('ADMIN_BROWSER_BACKUP_POLICY_CREATE_DOWNLOAD_VERIFY_OK')
   await page.getByRole('button',{name:'Обновления',exact:true}).click()
   const updates=page.locator('section.updates')
+  // Establish that the independent service has published a usable idle
+  // snapshot; a disabled control must not become an unexplained response timeout.
+  const readinessDeadline=Date.now()+30000
+  let beforeCheck
+  do{
+    beforeCheck=await request(admin,'/updates')
+    if(beforeCheck.host.phase!=='unavailable')break
+    await new Promise(resolve=>setTimeout(resolve,1000))
+  }while(Date.now()<readinessDeadline)
+  assert.equal(beforeCheck.host.phase,'idle','first updater snapshot must be usable')
+  assert.equal(beforeCheck.host.storage_id!==undefined,true,'updater snapshot identity missing')
+  const checkButton=updates.getByRole('button',{name:'Проверить обновления',exact:true})
+  await checkButton.waitFor()
+  await checkButton.click({trial:true,timeout:10000})
   const checked=await mutation(page,'/api/updates/check','POST',updates.getByRole('button',{name:'Проверить обновления',exact:true}),202)
   const result=await waitReceipt('/updates',checked.id,'phase','checked')
   await updates.locator('.phase').getByText('Версия проверена',{exact:true}).waitFor({timeout:30000})

@@ -49,6 +49,9 @@ class Updater:
             try:self.state=read_json(self.path)
             except FileNotFoundError:self.state={"phase":"idle","history":[],"available":None,"request_id":None,"current":self.c["RELEASE_ID"],"previous":None}
         if self.state.get("storage_id",self.c["STORAGE_ID"])!=self.c["STORAGE_ID"]:raise RuntimeError("update journal identity")
+        # Idle ticks publish directly to /run without a persistent write.
+        # Every snapshot must carry the same validated storage identity.
+        self.state["storage_id"]=self.c["STORAGE_ID"]
 
     def persist(self):
         self.state["storage_id"]=self.c["STORAGE_ID"];self.state["updated_at"]=time.time()

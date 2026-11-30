@@ -159,3 +159,5 @@ Read-only PG snapshot, max1000 products/2000 observations/40000 cells/4MiB canon
 - Browser receipt diagnostics: read-only existing API/host state and SQL singleton mailbox, bounded state reads 64 KiB, no secret, archive or user rows logged; no new filesystem categories or DB writes. Verification span does not affect storage.
 
 - Production publication gate adds bounded existing GitHub GET and a CI-only read-only evidence job; publication is explicit workflow_dispatch after acceptance, no production writes beyond existing updater state. Dependency resolver CI only: npm lock/caches and Docker image metadata/wheels use disposable runner and existing build tooling, outputs public registry metadata only, no production files/secrets. Actual pinning pending.
+
+- Idle updater fix: same existing /run/polygraph-host/updater-state.json, existing size bound and atomic replacement, adds validated storage identity on initial state; no extra persistent writes, reservations, paths or cleanup. Regression tests cover idle and foreign identity.

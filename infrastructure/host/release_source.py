@@ -30,7 +30,7 @@ def release_commit(release):
     target=sha(release.get("target_commitish"))
     tag=release.get("tag_name")
     published=release.get("published_at")
-    if not isinstance(tag,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}",tag):
+    if not isinstance(tag,str) or not re.fullmatch(r"v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})",tag):
         raise RuntimeError("invalid production release tag")
     if not isinstance(published,str) or not 1<=len(published)<=64:
         raise RuntimeError("release publication timestamp missing")

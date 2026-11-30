@@ -7,6 +7,8 @@ on:
       - '.github/workflows/backup-update-browser.yml'
       - 'frontend/src/BackupPanel.vue'
       - 'frontend/src/UpdatePanel.vue'
+      - 'infrastructure/host/updater.py'
+      - 'backend/app/update_api.py'
   workflow_dispatch:
 permissions:
   contents: read

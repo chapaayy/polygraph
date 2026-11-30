@@ -50,7 +50,7 @@ class ReleaseSelectionTests(unittest.TestCase):
             with self.assertRaises(HTTPError):source.available(OLD)
 
     def test_draft_prerelease_and_floating_commit_rejected(self):
-        for changed in ({"draft":True},{"prerelease":True},{"target_commitish":"main"}):
+        for changed in ({"draft":True},{"prerelease":True},{"target_commitish":"main"},{"tag_name":"v1.0.0-rc.1"}):
             with self.subTest(changed=changed):
                 api=responses()
                 api["/releases/latest"].update(changed)
