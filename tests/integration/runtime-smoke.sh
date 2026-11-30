@@ -166,9 +166,15 @@ mkfs.ext4 -F "$scratch/fs.img" >/dev/null
 mkdir "$scratch/mnt"
 sudo mount -o loop "$scratch/fs.img" "$scratch/mnt"
 trap 'sudo umount "$scratch/mnt"; rm -rf "$scratch"' EXIT
-if host -c 'from infrastructure.host.preflight import check; import sys; check([(sys.argv[1],1,1)])' "$scratch/mnt"; then
-    echo "Small filesystem was accepted" >&2; exit 1
-fi
+host -c 'from infrastructure.host.preflight import check; import sys
+try:
+    check([(sys.argv[1],1,1)])
+except RuntimeError as e:
+    assert str(e)=="resource preflight refused", str(e)
+else:
+    raise AssertionError("Small filesystem was accepted")
+print("HOST_PREFLIGHT_REAL_REFUSAL_OK")
+' "$scratch/mnt"
 sudo umount "$scratch/mnt"
 rm -rf "$scratch"
 trap - EXIT
@@ -186,8 +192,8 @@ with psycopg.connect(dsn(),autocommit=True) as c:
     assert c.execute("SELECT count(*) FROM (SELECT md5(g::text) v FROM generate_series(1,100000) g ORDER BY v OFFSET 0) s").fetchone()[0]==100000
     try:
         c.execute("SELECT count(*) FROM (SELECT repeat(md5(g::text),8) v FROM generate_series(1,500000) g ORDER BY v OFFSET 0) s").fetchone()
-    except psycopg.errors.DiskFull as e:
-        assert "temp_file_limit" in str(e), str(e)
+    except psycopg.errors.ConfigurationLimitExceeded as e:
+        assert e.sqlstate=="53400" and "temp_file_limit" in str(e), str(e)
     else: raise AssertionError("query exceeded temp limit without refusal")
     assert c.execute("SELECT 1").fetchone()[0]==1
 print("PG_TEMP_LIMIT_OK")
