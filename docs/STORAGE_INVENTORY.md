@@ -1,0 +1,22 @@
+# Карта записей — проектная, не runtime-аудит
+
+Все строки ниже требуют реального подтверждения. Подробные budgets/TTL/guards из STORAGE_ARCHITECTURE §4–10 обязательны. Категории без определённого владельца/пути/лимита/учёта/recovery/теста запрещены.
+
+| Writer / путь | Категория и учёт | Lifecycle/backup | Проверка |
+|---|---|---|---|
+| HTTP upload / storage/temporary/uploads | partial, 20 MiB/file и 128 MiB pool, registry physical + reservation | lease, TTL 1h, abort/reconcile, без backup | disconnect, concurrent, low space |
+| parser/library / temporary/import | staging 256 MiB/task, expanded 128 MiB, RAM bound | delete after parse/preview/commit or error, staging excluded backup | zip bomb, crash, unknown writes |
+| XLSX renderer / temporary/exports | scratch 256 MiB/task, shared temp 512 MiB | lease streaming, immediate cleanup, no backup | disconnect, RAM and scratch |
+| app/cache | reproducible 128 MiB, LRU/TTL | evict only eligible, no backup | active leases/TTL |
+| app/attachments | reserved, no writes allowed now | future ADR | no files |
+| PostgreSQL / infrastructure/postgres/data | PGDATA including WAL, indexes, TOAST, temp; filesystem blocks + diagnostic SQL | durable, native/logical backup; no manual deletion | growth, long tx, WAL, restore, inode |
+| Caddy / infrastructure/caddy | TLS/config, proxy buffers bounded | protected; secrets backup | TLS/restart/upload writes |
+| backups/scheduled, backups/pre-update | bounded budget, both create and restore peaks reserved | verified retention; last good/rollback protected; external DR | fail, restore, low space |
+| config, releases, current | managed outside storage; atomic config/manifests, secret perms | current+previous protected; config backup | repeat install, rollback |
+| temporary/updater, system | host journal, bounded scratch/metrics/locks | durable intent, reconcile, bounded rotation | interruption/reboot |
+| storage/logs and Docker stdout, journald | bounded rotation, actual host paths measured | no business/secret log payload | log storm |
+| Docker/containerd image/build cache/writable layers | exact runtime roots discovered, shared attribution separate | no global prune; only unreferenced own resources | other Compose, pull failure |
+| /run, systemd, apt/OS, swap, tmpfs | documented host exceptions; inode/FS/RAM | bounded runtime, no secret logs, no unmanaged persistent writes | clean Ubuntu, runtime audit |
+| Python cache/home/TMPDIR, frontend build, CI artifacts | controlled tmpfs/scratch or build-only; no production data | bounded, no live source XLSX | runtime event scan, context audit |
+
+PG writes include raw, projection, local, audit, jobs, registry, metrics, sessions, staging (separate and excluded from logical backup). Admission reserves remaining growth, not already written bytes. Measure all affected mounts separately, physical allocated blocks and logical independently; hardlinks once, sparse, open deleted, reserved blocks, shared/unattributed; stale and unknown explicit. No arbitrary cleanup. Exact runtime paths, measured maxima and tests to be recorded as implementation proceeds.

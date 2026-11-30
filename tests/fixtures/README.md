@@ -1,0 +1,3 @@
+# Синтетический fixture
+
+`python tests/fixtures/generate_example.py /tmp/polygraph-synthetic.xlsx` (требуется OpenPyXL). Только выдуманные клиенты/номера/позиции; реальный workbook не хранится. 18 колонок, 33 строки, 32 номера, 21 заявка, последний номер 000900032 с двумя разными операциями и одинаковым планом, leading zeros, decimal dd.mm, Excel datetime, месяц без дня, пустые значения, 20 полуночей, 10 операций. Дополнительные fixtures для конфликта сроков, неизвестных колонок, дублей, partial/stale/reorder и hostile XLSX создаются на этапах 2–3. Генератор пишет исключительно по явно заданному тестовому пути, не является production storage API.

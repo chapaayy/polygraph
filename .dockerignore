@@ -1,0 +1,17 @@
+.git
+.env
+.env.*
+storage
+config
+releases
+current
+**/*.xlsx
+**/*.xls
+**/*.xlsm
+**/*.dump
+**/*.log
+**/*.pem
+**/*.key
+**/__pycache__
+**/.venv
+**/node_modules

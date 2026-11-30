@@ -1,0 +1,22 @@
+# Never commit operational data or generated Excel
+.env
+.env.*
+!.env.example
+/storage/
+/config/
+/releases/
+/current
+*.xlsx
+*.xls
+*.xlsm
+*.dump
+*.sql.gz
+*.log
+*.pem
+*.key
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+dist/
+coverage/
