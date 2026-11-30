@@ -134,13 +134,23 @@ def inputs(c):
     # Caddy is the only persistent non-DB data. Copy regular files only,
     # compare inode/mtime/size around reads and reject mount crossings.
     caddy=root/CATEGORIES["caddy"].path
-    dev=caddy.stat().st_dev
+    rootfd=_open_root(str(caddy))
+    try:mount=_mount_id(rootfd);dev=os.fstat(rootfd).st_dev
+    finally:os.close(rootfd)
     for base,dirs,files in os.walk(caddy,followlinks=False):
         for name in dirs:
             p=Path(base)/name;s=p.lstat()
             if not stat.S_ISDIR(s.st_mode) or s.st_dev!=dev:raise RuntimeError("unsafe Caddy tree")
+            child=_open_root(str(p))
+            try:
+                if _mount_id(child)!=mount:raise RuntimeError("Caddy nested mount")
+            finally:os.close(child)
         for name in files:
             p=Path(base)/name
+            child=os.open(p,os.O_PATH|os.O_NOFOLLOW)
+            try:
+                if _mount_id(child)!=mount or os.fstat(child).st_dev!=dev:raise RuntimeError("Caddy nested file mount")
+            finally:os.close(child)
             yield "caddy/"+p.relative_to(caddy).as_posix(),p
     release=config.parent/"releases"/c["RELEASE_ID"]
     for name in ("compose.yaml","infrastructure/caddy/Caddyfile","backend/alembic.ini"):
@@ -291,7 +301,7 @@ def run(config,action,uid=None,keep=3,kind="scheduled",operation_id=None):
     c=read_config(config);root=c["STORAGE_ROOT"];pol=read_policy(c)[1]
     with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(exclusive=True,blocking=False) as fd:
         validate_tree(fd,root)
-        directory=folder(c,kind);secure_dir(directory,0o755)
+        directory=folder(c,kind);secure_dir(directory,0o755);os.chmod(directory,0o755)
         recover(config,directory)
         recover_retirement(directory)
         copies=inventory(directory)
@@ -345,7 +355,7 @@ def run(config,action,uid=None,keep=3,kind="scheduled",operation_id=None):
             # metadata only. Never expose pending plaintext to the API.
             remove_tree(work)
             for name in ("database.dump","content.json"):(pending/name).unlink()
-            publication=pending/"publish";publication.mkdir(mode=0o755)
+            publication=pending/"publish";publication.mkdir(mode=0o755);os.chmod(publication,0o755)
             bundle.rename(publication/"bundle.gpg")
             write_json(publication/"manifest.json",result)
             os.chmod(publication/"bundle.gpg",0o444);os.chmod(publication/"manifest.json",0o444)

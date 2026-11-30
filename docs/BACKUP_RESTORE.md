@@ -6,3 +6,5 @@
 
 ## Stage8 (implementation in progress)
 Full encrypted bundle: `sudo python3 -m infrastructure.host.full_backup --config /opt/print/config/deployment.env create`. `verify --id UUID` decrypts and actually restores to a UUID-derived isolated database, compares row-count/hash fingerprints. Requires GnuPG. Keep root-only `config/backup-recovery.key` separately/off VPS; without it encrypted backups cannot be recovered. Do not copy key into Git, CI artifacts or downloads. Root-only transient plaintext, encrypted published payload; current live DB never overwritten by verify. Local retention 1–3 verified full copies, protected pre-update separate. Full clean restore and scheduler/API still pending.
+
+Daily systemd `polygraph-backup.timer` polls fixed requests every 30 seconds; default daily 02:00 UTC, first automatic day after fresh initialization. Admin «Резервные копии» lists encrypted files, sets schedule/keep 1–3, requests creation or isolated verification, downloads ciphertext. Keep `/opt/print/config/backup-recovery.key` in separate secure off-host storage, never send via chat or place beside public archive. No external connector yet. Recovery CLI still pending.

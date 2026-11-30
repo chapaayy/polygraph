@@ -46,7 +46,7 @@ def persist(c,state):
             if _mount_id(fd)!=_mount_id(rootfd):raise RuntimeError("system mount")
         finally:os.close(fd)
         fs=filesystem(str(p.parent))
-        if fs.available<reserve_for(fs.total,read_policy(c)[1])+PG_OPERATIONAL_HEADROOM+MIB or fs.inode_available<max(1024,(fs.inode_total+19)//20)+2:
+        if fs.available<16*MIB or fs.inode_available<32:
             raise RuntimeError("backup state reserve")
         replace(p,state,0o600)
     replace(OUT/NAME,state,0o644)
@@ -56,7 +56,7 @@ def tick(config):
     root=c["STORAGE_ROOT"];path=Path(root)/CATEGORIES["system"].path/NAME
     with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(blocking=False):
         try:state=read_json(path)
-        except FileNotFoundError:state={"history":[],"last_schedule":None,"request_id":None,"status":"idle"}
+        except FileNotFoundError:state={"history":[],"last_schedule":datetime.now(timezone.utc).date().isoformat(),"request_id":None,"status":"idle"}
     state["storage_id"]=c["STORAGE_ID"]
     try:box=mailbox(config)
     except Exception:
@@ -64,17 +64,19 @@ def tick(config):
     p=box["policy"];settings=policy({k:p[k] for k in DEFAULT})
     r=box["request"];request=r.get("request_id")
     now=datetime.now(timezone.utc);day=now.date().isoformat()
-    manual=bool(request and (request!=state.get("request_id") or state.get("status")=="running"))
+    manual=bool(request and (request!=state.get("request_id") or state.get("status")=="running" and state.get("origin")=="manual"))
     due=settings["enabled"] and now.hour>=settings["hour_utc"] and state.get("last_schedule")!=day
     if not manual and not due:
-        replace(OUT/NAME,state,0o644);return
+        if not path.exists():persist(c,state)
+        else:replace(OUT/NAME,state,0o644)
+        return
     action=r["action"] if manual else "create"
     if action not in ("create","verify"):raise RuntimeError("invalid backup action")
     uid=str(UUID(r["backup_id"])) if action=="verify" else None
     if manual:operation=str(UUID(request))
     elif state.get("status")=="running" and state.get("schedule_day")==day:operation=state["operation_id"]
     else:operation=str(uuid4())
-    state.update(status="running",operation_id=operation,action=action,started_at=time.time())
+    state.update(status="running",origin="manual" if manual else "schedule",operation_id=operation,action=action,started_at=time.time())
     if manual:state["request_id"]=request
     else:state["schedule_day"]=day
     persist(c,state)
