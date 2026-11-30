@@ -84,6 +84,7 @@ class ImportJobs(unittest.TestCase):
         app=FastAPI()
         def admin(req):
             if not valid_token(KEY,req.cookies.get("__Host-polygraph")): raise HTTPException(401)
+            return {"actor":"admin","role":"admin","permissions":["read","plan","import","admin"]}
         def origin(req):
             if req.headers.get("origin")!=ORIGIN: raise HTTPException(403)
         app.include_router(router(admin,origin,lambda:self.manager))

@@ -57,8 +57,15 @@ def public(row):
 def router(admin,same_origin,storage):
     api=APIRouter(prefix="/api/imports")
     def auth(request,write=False):
-        admin(request)
+        user=admin(request)
         if write: same_origin(request)
+        return user
+
+    def owned(jobs,oid,user):
+        row=jobs.get(oid)
+        if user['role']!='admin' and row['actor']!=user['actor']:
+            raise HTTPException(403,'Permission denied')
+        return row
 
     @api.get("/sources")
     def sources(request:Request):
@@ -70,7 +77,8 @@ def router(admin,same_origin,storage):
 
     @api.post("/sources",status_code=201)
     def create_source(body:SourceBody,request:Request):
-        auth(request,True)
+        user=auth(request,True)
+        if user["role"]!="admin":raise HTTPException(403,"Permission denied")
         with errors():
             source,scope=SnapshotStore(storage()).create_source(body.name,body.scope_key)
             return {"source_id":source,"scope_id":scope}
@@ -83,7 +91,7 @@ def router(admin,same_origin,storage):
     @api.post("/upload",status_code=202)
     async def upload(request:Request,source:UUID,scope:UUID,filename:str=Query(min_length=1,max_length=255),
                      source_at:datetime=Query(),coverage:str=Query(),source_version:str|None=Query(None,max_length=200)):
-        auth(request,True)
+        user=auth(request,True)
         if request.headers.get("content-encoding","identity")!="identity":
             raise HTTPException(415,"unsupported_content_encoding")
         if request.headers.get("content-type","").split(";")[0] not in (
@@ -95,7 +103,7 @@ def router(admin,same_origin,storage):
         jobs=Jobs(storage())
         total=0
         with errors():
-            async with thread_context(jobs.upload(source=source,scope=scope,actor="admin",filename=filename,
+            async with thread_context(jobs.upload(source=source,scope=scope,actor=user["actor"],filename=filename,
                          source_at=source_at,coverage=coverage,source_version=source_version,maximum=maximum)) as (oid,writer):
                 with anyio.fail_after(120):
                     async for part in request.stream():
@@ -108,22 +116,28 @@ def router(admin,same_origin,storage):
 
     @api.get("/{oid}")
     def get(oid:UUID,request:Request):
-        auth(request)
-        with errors(): return public(Jobs(storage()).get(oid))
+        user=auth(request)
+        with errors(): return public(owned(Jobs(storage()),oid,user))
 
     @api.get("/{oid}/preview")
     def preview(oid:UUID,request:Request):
-        auth(request)
-        with errors(): return Jobs(storage()).preview(oid)
+        user=auth(request)
+        with errors():
+            jobs=Jobs(storage());owned(jobs,oid,user)
+            return jobs.preview(oid)
 
     @api.post("/{oid}/confirm",status_code=202)
     def confirm(oid:UUID,body:Confirmation,request:Request):
-        auth(request,True)
-        with errors(): return public(Jobs(storage()).confirm(oid,body.token,body.allow_shrink,body.choices))
+        user=auth(request,True)
+        with errors():
+            jobs=Jobs(storage());owned(jobs,oid,user)
+            return public(jobs.confirm(oid,body.token,body.allow_shrink,body.choices))
 
     @api.post("/{oid}/cancel")
     def cancel(oid:UUID,request:Request):
-        auth(request,True)
-        with errors(): return public(Jobs(storage()).cancel(oid))
+        user=auth(request,True)
+        with errors():
+            jobs=Jobs(storage());owned(jobs,oid,user)
+            return public(jobs.cancel(oid))
 
     return api

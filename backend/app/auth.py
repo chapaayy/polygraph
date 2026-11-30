@@ -34,3 +34,25 @@ def valid_token(key, token, now=None):
         return role=="admin" and now<int(expiry)<=now+8*3600 and hmac.compare_digest(mac,expected)
     except (ValueError,UnicodeError):
         return False
+
+
+def issue_user_token(key,user,revision,now=None):
+    from uuid import UUID
+    user=str(UUID(str(user)))
+    if type(revision) is not int or revision<1:raise ValueError("revision")
+    now=int(time.time()) if now is None else now
+    payload=f"user:{user}:{revision}:{now+8*3600}:{secrets.token_hex(16)}"
+    mac=hmac.new(key.encode(),payload.encode(),hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode(f"{payload}:{mac}".encode()).decode()
+
+def parse_user_token(key,token,now=None):
+    from uuid import UUID
+    if not token or len(token)>320:return None
+    try:
+        kind,user,revision,expiry,nonce,mac=base64.b64decode(token,altchars=b"-_",validate=True).decode().split(":")
+        expected=hmac.new(key.encode(),f"{kind}:{user}:{revision}:{expiry}:{nonce}".encode(),hashlib.sha256).hexdigest()
+        now=int(time.time()) if now is None else now
+        if kind!="user" or not 0< int(revision)<2**63 or not now<int(expiry)<=now+8*3600 or not hmac.compare_digest(mac,expected):
+            return None
+        return UUID(user),int(revision)
+    except (ValueError,UnicodeError):return None
