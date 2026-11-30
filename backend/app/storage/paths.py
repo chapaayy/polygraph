@@ -11,10 +11,11 @@ class UnsafeStorage(RuntimeError):
     pass
 
 class Paths:
-    def __init__(self, root: str, *, identity: str, require_mount: bool = False):
+    def __init__(self, root: str, *, identity: str, require_mount: bool = False, category_binds: bool = False):
         self.root = root
         self.identity = str(UUID(identity))
         self.require_mount = require_mount
+        self.category_binds = category_binds
 
     @contextmanager
     def open(self, *, exclusive=False, blocking=True):
@@ -48,12 +49,15 @@ class Paths:
             raise ValueError("not a managed file category")
         fd = os.dup(root_fd)
         try:
-            for part in CATEGORIES[name].path.split("/"):
+            parts = CATEGORIES[name].path.split("/")
+            for index, part in enumerate(parts):
                 child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
                 os.close(fd)
                 fd = child
-                if _mount_id(fd) != _mount_id(root_fd):
-                    raise UnsafeStorage("unexpected nested mount")
+                different = _mount_id(fd) != _mount_id(root_fd)
+                final_bind = self.category_binds and index == len(parts)-1
+                if different != final_bind or os.fstat(fd).st_dev != os.fstat(root_fd).st_dev:
+                    raise UnsafeStorage("unexpected category mount layout")
             s = os.fstat(fd)
             if s.st_uid != os.geteuid() or s.st_mode & 0o022:
                 raise UnsafeStorage("unsafe managed directory ownership or permissions")

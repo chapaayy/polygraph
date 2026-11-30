@@ -1,0 +1,143 @@
+name: polygraph
+x-logs: &logs
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+x-app: &app
+  image: polygraph-api:${RELEASE_ID:?required}
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 256m
+  pids_limit: 64
+  logging: *logs
+  environment:
+    DOMAIN: ${DOMAIN:?required}
+    STORAGE_ROOT: /storage
+    STORAGE_ID: ${STORAGE_ID:?required}
+    DB_PASSWORD_FILE: /run/secrets/db_password
+    ADMIN_HASH_FILE: /run/secrets/admin_hash
+    SESSION_KEY_FILE: /run/secrets/session_key
+  tmpfs:
+    - /tmp:size=32m,mode=1777,noexec,nosuid
+    - /run/polygraph:size=1m,uid=10001,gid=10001,mode=0700,noexec,nosuid
+  secrets: [db_password,admin_hash,session_key]
+  volumes:
+    - type: bind
+      source: ${STORAGE_ROOT:?required}
+      target: /storage
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${STORAGE_ROOT}/temporary/uploads
+      target: /storage/temporary/uploads
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${STORAGE_ROOT}/temporary/import
+      target: /storage/temporary/import
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${STORAGE_ROOT}/temporary/exports
+      target: /storage/temporary/exports
+      bind: {create_host_path: false}
+    - type: bind
+      source: ${STORAGE_ROOT}/app/cache
+      target: /storage/app/cache
+      bind: {create_host_path: false}
+services:
+  postgres:
+    image: postgres:16.9-bookworm
+    restart: unless-stopped
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 128
+    logging: *logs
+    environment:
+      POSTGRES_DB: polygraph
+      POSTGRES_USER: polygraph
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+      PGDATA: /var/lib/postgresql/data
+    secrets: [db_password]
+    volumes:
+      - type: bind
+        source: ${STORAGE_ROOT}/infrastructure/postgres/data
+        target: /var/lib/postgresql/data
+        bind: {create_host_path: false}
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /var/run/postgresql:size=8m,mode=1777
+    shm_size: 64m
+    command: ["postgres","-c","max_connections=30","-c","shared_buffers=64MB","-c","work_mem=2MB","-c","maintenance_work_mem=32MB","-c","temp_file_limit=64MB","-c","max_wal_size=256MB","-c","min_wal_size=80MB","-c","statement_timeout=30000","-c","idle_in_transaction_session_timeout=30000","-c","logging_collector=off","-c","log_statement=none"]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U polygraph -d polygraph"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *app
+    command: ["alembic","-c","backend/alembic.ini","upgrade","head"]
+    depends_on:
+      postgres: {condition: service_healthy}
+  api:
+    <<: *app
+    restart: unless-stopped
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready',timeout=4).read()"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+  worker:
+    <<: *app
+    restart: unless-stopped
+    command: ["python","-m","backend.app.worker"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD","python","-m","backend.app.worker_health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+  caddy:
+    image: polygraph-caddy:${RELEASE_ID:?required}
+    build:
+      context: .
+      dockerfile: infrastructure/caddy/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    mem_limit: 128m
+    pids_limit: 64
+    logging: *logs
+    environment:
+      DOMAIN: ${DOMAIN:?required}
+    ports:
+      - "${HTTP_BIND:-80}:80"
+      - "${HTTPS_BIND:-443}:443"
+    volumes:
+      - type: bind
+        source: ${STORAGE_ROOT}/infrastructure/caddy/data
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${STORAGE_ROOT}/infrastructure/caddy/config
+        target: /config
+        bind: {create_host_path: false}
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD","wget","-q","-O","/dev/null","http://api:8000/api/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+secrets:
+  db_password: {file: "${CONFIG_ROOT:?required}/secrets/db_password"}
+  admin_hash: {file: "${CONFIG_ROOT}/secrets/admin_hash"}
+  session_key: {file: "${CONFIG_ROOT}/secrets/session_key"}

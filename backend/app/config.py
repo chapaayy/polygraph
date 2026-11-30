@@ -1,0 +1,22 @@
+"""Runtime configuration. Secrets are files, never command-line passwords."""
+import os
+from pathlib import Path
+from .storage.paths import Paths
+from .storage.manager import StorageManager
+
+def secret(name):
+    value=Path(os.environ[name]).read_text().strip()
+    if not value or len(value)>512:
+        raise RuntimeError("invalid secret file")
+    return value
+
+def dsn():
+    from psycopg.conninfo import make_conninfo
+    return make_conninfo(host=os.environ.get("PGHOST","postgres"),
+                         dbname="polygraph",user="polygraph",
+                         password=secret("DB_PASSWORD_FILE"),connect_timeout=5)
+
+def storage():
+    return StorageManager(dsn(), Paths(os.environ["STORAGE_ROOT"],
+                            identity=os.environ["STORAGE_ID"],
+                            require_mount=True,category_binds=True))

@@ -199,22 +199,65 @@ class StorageManager:
         with self.paths.open() as root, self.paths.category(root,obj.category,exclusive=True,blocking=False) as directory:
             return self._remove(directory,obj,expired_only=False)
 
-    def cleanup(self):
+    def cleanup(self, *, startup=False):
         results={"deleted":0,"busy":0,"errors":0}
         with self.paths.open() as root:
             for category in MANAGED:
                 try:
                     with self.paths.category(root,category,exclusive=True,blocking=False) as directory:
                         with self.transaction() as conn:
-                            rows=conn.execute("SELECT id FROM storage_objects WHERE category=%s AND expires_at<=now() ORDER BY expires_at LIMIT 128",(category,)).fetchall()
+                            rows=conn.execute("SELECT id FROM storage_objects WHERE category=%s AND (expires_at<=now() OR (%s AND state IN ('reserved','staging','deleting'))) ORDER BY expires_at LIMIT 128",(category,startup)).fetchall()
                         for row in rows:
                             try:
-                                results["deleted"]+=int(self._remove(directory,Object(row["id"],category),expired_only=True))
+                                results["deleted"]+=int(self._remove(directory,Object(row["id"],category),expired_only=not startup))
                             except (OSError,UnsafeStorage):
                                 results["errors"]+=1
                 except BlockingIOError:
                     results["busy"]+=1
         return results
+
+    def reconcile(self):
+        """Independent directory scan. Busy categories reported, not zeroed."""
+        report={}
+        with self.paths.open() as root:
+            for category in MANAGED:
+                try:
+                    with self.paths.category(root,category,exclusive=True,blocking=False) as directory:
+                        with self.transaction() as conn:
+                            rows=conn.execute("SELECT id,device,inode,logical_bytes,allocated_bytes,state FROM storage_objects WHERE category=%s",(category,)).fetchall()
+                        known={str(r["id"]):r for r in rows}
+                        seen=set()
+                        unknown=missing=changed=logical=allocated=0
+                        examples=[]
+                        inode_set=set()
+                        with os.scandir(directory) as entries:
+                            for index,entry in enumerate(entries):
+                                if index>=10000:
+                                    raise UnsafeStorage("reconciliation entry limit")
+                                s=entry.stat(follow_symlinks=False)
+                                key=(s.st_dev,s.st_ino)
+                                if key not in inode_set:
+                                    inode_set.add(key)
+                                    logical+=s.st_size
+                                    allocated+=s.st_blocks*512
+                                row=known.get(entry.name)
+                                if row is None:
+                                    unknown+=1
+                                    if len(examples)<10: examples.append("unknown")
+                                else:
+                                    seen.add(entry.name)
+                                    if (not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or
+                                        (s.st_dev,s.st_ino,s.st_size,s.st_blocks*512)!=(row["device"],row["inode"],row["logical_bytes"],row["allocated_bytes"])):
+                                        changed+=1
+                                        if len(examples)<10: examples.append("changed:"+entry.name)
+                        missing=len(known.keys()-seen)
+                        report[category]={"status":"measured","logical":logical,"allocated":allocated,
+                                          "unknown":unknown,"missing":missing,"changed":changed,"examples":examples}
+                except BlockingIOError:
+                    report[category]={"status":"busy"}
+                except (OSError,UnsafeStorage) as exc:
+                    report[category]={"status":"error","error":type(exc).__name__}
+        return report
 
 class Writer:
     def __init__(self,manager,directory,fd,obj,lease,maximum):
