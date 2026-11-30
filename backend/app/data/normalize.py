@@ -1,7 +1,7 @@
 """Provisional 1C mapping. Raw cells are not mutated or discarded."""
 from collections import Counter
 from datetime import date,datetime
-from decimal import Decimal,ROUND_HALF_UP
+from decimal import Decimal,ROUND_HALF_UP,InvalidOperation
 import re
 from .codec import canonical
 from .xlsx import HEADERS,heading
@@ -23,6 +23,8 @@ def plan_proposal(cell,reference):
         return {"kind":"date","date":value[:10]}
     if kind=="text":
         s=value.strip()
+        if not s: return {"kind":"unset"}
+        if len(s.encode())>2000: return {"kind":"unresolved","reason":"plan_note_limit"}
         for fmt in ("%d.%m.%Y","%Y-%m-%d"):
             try: return {"kind":"date","date":datetime.strptime(s,fmt).date().isoformat()}
             except ValueError: pass
@@ -32,7 +34,9 @@ def plan_proposal(cell,reference):
         months=[month]
     elif kind=="number":
         n=Decimal(value)
-        rounded=n.quantize(Decimal(".01"),rounding=ROUND_HALF_UP)
+        if n<0 or n>32: return {"kind":"unresolved","reason":"ambiguous_numeric_plan"}
+        try: rounded=n.quantize(Decimal(".01"),rounding=ROUND_HALF_UP)
+        except InvalidOperation: return {"kind":"unresolved","reason":"ambiguous_numeric_plan"}
         if n<0 or abs(n-rounded)>Decimal("0.00000001"):
             return {"kind":"unresolved","reason":"ambiguous_numeric_plan"}
         day=int(rounded)
@@ -73,6 +77,8 @@ def normalize(parsed,reference):
             error(sheet,row,"identity_length");continue
         proposal=plan_proposal(values[0],reference)
         fields={k:values[i] for k,i in m.items() if k not in ("Номер","Заявка")}
+        if any(c["kind"]=="formula" and c.get("cached") is None for c in fields.values()):
+            error(sheet,row,"uncached_source_formula")
         obs={"sheet_no":sheet,"row_no":row,"product_key":number,"order_key":order}
         for dst,src in (("operation_label","Операция"),("source_status","Статус операции"),("next_operation","Следующая операция")):
             v=scalar(fields[src])

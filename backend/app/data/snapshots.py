@@ -49,29 +49,36 @@ class SnapshotStore:
             raise ValueError("aware source timestamp required")
         prepared=prepare(schema,rows)
         with admitted(self.manager,prepared.payload_bytes,len(prepared.rows)) as (conn,check):
-            if not conn.execute("SELECT 1 FROM source_scopes WHERE id=%s AND source_id=%s",(scope,source)).fetchone():
-                raise ValueError("source scope mismatch")
-            schema_id=self._schema(conn,source,prepared.layout_bytes)
-            member=[]
-            for i,(sheet,row,raw) in enumerate(prepared.rows):
-                version=self._row(conn,schema_id,sheet,raw)
-                member.append((sheet,row,version))
-                if i%64==0: check()
-            composition=self._composition(conn,schema_id,member)
-            old=conn.execute("""SELECT i.*,s.id AS snapshot_id,s.composition_id FROM imports i
-                JOIN source_snapshots s ON s.import_id=i.id WHERE i.id=%s""",(attempt,)).fetchone()
-            expected=(source,scope,filename,file_digest,actor,coverage,parser_version,mapping_version,source_version,source_at,composition)
-            if old:
-                keys=("source_id","scope_id","filename","file_digest","actor","coverage","parser_version",
-                      "mapping_version","source_version","source_at","composition_id")
-                if tuple(old[k] for k in keys)!=expected: raise ValueError("attempt identity conflict")
-                return old["snapshot_id"]
-            conn.execute("""INSERT INTO imports(id,source_id,scope_id,filename,file_digest,actor,coverage,parser_version,
-                mapping_version,source_version,source_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(attempt,*expected[:-1]))
-            snap=uuid4()
-            conn.execute("INSERT INTO source_snapshots(id,import_id,source_id,scope_id,schema_id,composition_id) VALUES(%s,%s,%s,%s,%s,%s)",
-                         (snap,attempt,source,scope,schema_id,composition))
-            return snap
+            return self._accept_prepared(conn,check,source=source,scope=scope,attempt=attempt,filename=filename,
+                file_digest=file_digest,actor=actor,coverage=coverage,parser_version=parser_version,
+                mapping_version=mapping_version,prepared=prepared,source_version=source_version,source_at=source_at)
+
+    def _accept_prepared(self,conn,check,*,source,scope,attempt,filename,file_digest,actor,coverage,
+                         parser_version,mapping_version,prepared,source_version,source_at):
+        """Internal transactional primitive; caller validates metadata and admission."""
+        if not conn.execute("SELECT 1 FROM source_scopes WHERE id=%s AND source_id=%s",(scope,source)).fetchone():
+            raise ValueError("source scope mismatch")
+        schema_id=self._schema(conn,source,prepared.layout_bytes)
+        member=[]
+        for i,(sheet,row,raw) in enumerate(prepared.rows):
+            version=self._row(conn,schema_id,sheet,raw)
+            member.append((sheet,row,version))
+            if i%64==0: check()
+        composition=self._composition(conn,schema_id,member)
+        old=conn.execute("""SELECT i.*,s.id AS snapshot_id,s.composition_id FROM imports i
+            JOIN source_snapshots s ON s.import_id=i.id WHERE i.id=%s""",(attempt,)).fetchone()
+        expected=(source,scope,filename,file_digest,actor,coverage,parser_version,mapping_version,source_version,source_at,composition)
+        if old:
+            keys=("source_id","scope_id","filename","file_digest","actor","coverage","parser_version",
+                  "mapping_version","source_version","source_at","composition_id")
+            if tuple(old[k] for k in keys)!=expected: raise ValueError("attempt identity conflict")
+            return old["snapshot_id"]
+        conn.execute("""INSERT INTO imports(id,source_id,scope_id,filename,file_digest,actor,coverage,parser_version,
+            mapping_version,source_version,source_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",(attempt,*expected[:-1]))
+        snap=uuid4()
+        conn.execute("INSERT INTO source_snapshots(id,import_id,source_id,scope_id,schema_id,composition_id) VALUES(%s,%s,%s,%s,%s,%s)",
+                     (snap,attempt,source,scope,schema_id,composition))
+        return snap
 
     def _schema(self,conn,source,raw):
         h=digest(raw);value=json.loads(raw)

@@ -215,7 +215,9 @@ def number_value(raw,fmt,epoch):
         return result
 
 def read_cell(node,shared,formats,epoch):
-    fmt=formats[int(node.get("s","0"))]
+    style=int(node.get("s","0"))
+    if not 0<=style<len(formats): fail("invalid_cell_style")
+    fmt=formats[style]
     typ=node.get("t","n")
     v=node.find(q("v"))
     raw=None if v is None else v.text
@@ -340,7 +342,9 @@ def parse(stream):
             if wb.tag!=q("workbook"): fail("workbook_structure")
             rels=relationships(z,"xl/_rels/workbook.xml.rels","xl",deadline)
             props=wb.find(q("workbookPr"))
-            epoch="1904" if props is not None and props.get("date1904") in ("1","true") else "1900"
+            flag=props.get("date1904","0") if props is not None else "0"
+            if flag not in ("0","1","false","true"): fail("invalid_date_system")
+            epoch="1904" if flag in ("1","true") else "1900"
             def part(kind):
                 paths=[p for t,p in rels.values() if t==DOCREL+"/"+kind]
                 if len(paths)>1: fail("duplicate_workbook_part")
