@@ -78,7 +78,7 @@ cat > "$TMPUNIT" <<EOF
 [Unit]
 Description=Polygraph
 Requires=docker.service
-Wants=polygraph-storage-guard.timer
+Wants=polygraph-storage-guard.service polygraph-storage-guard.timer
 After=docker.service network-online.target polygraph-storage-guard.service
 Wants=network-online.target
 PartOf=docker.service
@@ -89,6 +89,7 @@ RemainAfterExit=yes
 WorkingDirectory=$BASE/current
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStartPre=/usr/bin/python3 -m infrastructure.host.preflight --config $CONFIG --mode start
+ExecStartPre=/usr/bin/test -r /run/polygraph-host/guard.json
 ExecStart=/usr/bin/docker compose --env-file $CONFIG up -d --no-build --wait --wait-timeout 180
 ExecStop=/usr/bin/docker compose --env-file $CONFIG stop
 TimeoutStartSec=240

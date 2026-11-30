@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import stat
 import time
 from backend.app.storage.host import filesystem,measure_tree,GIB
 from backend.app.storage.catalog import CATEGORIES
@@ -75,7 +76,21 @@ def publish(snapshot):
         stream.write(payload)
     os.replace(tmp,final)
 
+def expire_bootstrap():
+    # The sole plaintext bootstrap credential lives in tmpfs for at most 1h.
+    p=Path("/run/polygraph-bootstrap/initial-admin-password")
+    try:
+        parent=p.parent.lstat()
+        s=p.lstat()
+        if (stat.S_ISDIR(parent.st_mode) and parent.st_uid==0 and not parent.st_mode & 0o077
+            and stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1 and not s.st_mode & 0o077
+            and time.time()-s.st_mtime>=3600):
+            p.unlink()
+    except FileNotFoundError:
+        pass
+
 def main():
+    expire_bootstrap()
     parser=argparse.ArgumentParser()
     parser.add_argument("--config",required=True)
     parser.add_argument("--force-details",action="store_true")

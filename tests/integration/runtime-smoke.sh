@@ -14,6 +14,7 @@ for service in postgres api worker caddy; do
     [[ -n "$id" ]]
     [[ "$(sudo docker inspect -f '{{.State.Health.Status}}' "$id")" == healthy ]]
     [[ "$(sudo docker inspect -f '{{.HostConfig.LogConfig.Type}}' "$id")" == local ]]
+    sudo docker inspect -f '{{json .HostConfig.LogConfig.Config}}' "$id" | python -c 'import json,sys; v=json.load(sys.stdin); assert v.get("max-size")=="10m" and v.get("max-file")=="3"'
     [[ "$(sudo docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$id")" == true ]]
     sudo docker inspect -f '{{json .Mounts}}' "$id" | python -c 'import json,sys; assert not any(m["Type"]=="volume" for m in json.load(sys.stdin))'
 done
@@ -41,7 +42,7 @@ def request(path,data=None,origin=None,expected=200):
     except urllib.error.HTTPError as e:
         assert e.code==expected,(e.code,expected)
 request("/api/session",expected=401)
-password=(base/"config/initial-admin-password").read_text().strip()
+password=Path("/run/polygraph-bootstrap/initial-admin-password").read_text().strip()
 request("/api/login",{"password":password},"https://foreign.example",403)
 request("/api/login",{"password":"wrong"},"https://localhost",401)
 assert request("/api/login",{"password":password},"https://localhost")["authenticated"]
@@ -49,6 +50,7 @@ assert request("/api/session")["role"]=="admin"
 assert request("/api/storage")["filesystem"]["available"]>0
 request("/api/logout",{},"https://localhost")
 request("/api/session",expected=401)
+assert not (base/"config/initial-admin-password").exists()
 print("HTTPS_AUTH_OK")
 PY
 # Demonstrate real DB permissions and persistent data.

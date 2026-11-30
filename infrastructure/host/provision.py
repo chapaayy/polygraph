@@ -87,10 +87,14 @@ def main():
     for name,value in values.items():
         # Host directory 0700; only necessary individual files mounted in containers.
         durable_write(secret_dir/name,value,0o444)
-    durable_write(config/"initial-admin-password",initial,0o400)
+    bootstrap=Path("/run/polygraph-bootstrap")
+    bootstrap.mkdir(mode=0o700,exist_ok=True)
+    if bootstrap.is_symlink() or bootstrap.stat().st_uid!=0 or bootstrap.stat().st_mode & 0o077:
+        raise RuntimeError("unsafe bootstrap directory")
+    durable_write(bootstrap/"initial-admin-password",initial,0o400)
     values={"DOMAIN":args.domain,"STORAGE_ROOT":str(root),"CONFIG_ROOT":str(config),
             "STORAGE_ID":identity,"RELEASE_ID":args.release,"REQUIRE_MOUNT":str(int(args.require_mount))}
     durable_write(env,"\n".join(f"{k}={v}" for k,v in values.items()),0o600)
-    print("New administrator password: read root-only",config/"initial-admin-password")
+    print("New administrator password: read root-only",bootstrap/"initial-admin-password")
 
 if __name__=="__main__": main()
