@@ -49,6 +49,8 @@ def run(archive,key,base,root,require,source,requested_domain):
     if not 0<regular(archive).st_size<=MAX_BUNDLE:raise RuntimeError("archive size")
     ks=regular(key)
     if ks.st_mode&0o077 or ks.st_size!=65 or not re.fullmatch(r"[a-f0-9]{64}\n",key.read_text()):raise RuntimeError("invalid recovery key")
+    for p in (base.parent,root.parent if root.parent.exists() else base.parent):
+        fd=_open_root(str(p));os.close(fd)
     new_install(base,root,require)
     # On a truly fresh server install the required tools only after OS preflight.
     check([("/",2*1024**3,50000),(str(base.parent),5*MAX_BUNDLE+3*MAX_DUMP,8192)])

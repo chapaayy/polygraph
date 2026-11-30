@@ -1,0 +1,41 @@
+name: Full backup runtime
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infrastructure/host/full_backup.py'
+      - 'infrastructure/host/backup_service.py'
+      - 'infrastructure/host/restore_clean.py'
+      - 'backend/app/backup_api.py'
+      - 'tests/integration/backup-full-runtime.py'
+      - '.github/workflows/backup-full.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  encrypted-backup-restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Synthetic workbook
+        run: |
+          python -m pip install --no-cache-dir -r tests/requirements.txt
+          python tests/fixtures/generate_example.py "$RUNNER_TEMP/backup-fixture.xlsx"
+      - name: Install source deployment
+        run: sudo env DOMAIN=localhost bash scripts/install.sh
+      - name: Actual encrypted backup, schedule, retention, reserve and clean restore
+        run: sudo env PYTHONDONTWRITEBYTECODE=1 python3 tests/integration/backup-full-runtime.py "$RUNNER_TEMP/backup-fixture.xlsx"
+      - name: Diagnostic service state only
+        if: failure()
+        run: |
+          sudo systemctl status polygraph.service polygraph-backup.service --no-pager || true
+          sudo journalctl -u polygraph-backup.service -n 40 --no-pager || true
+      - name: Stop test services
+        if: always()
+        run: sudo systemctl stop polygraph-backup.timer polygraph-storage-guard.timer polygraph-storage-watch.service polygraph.service || true

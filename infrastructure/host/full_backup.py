@@ -315,7 +315,7 @@ def run(config,action,uid=None,keep=3,kind="scheduled",operation_id=None):
         if action=="create":
             if kind=="scheduled":
                 retire(directory,keep);copies=inventory(directory)
-            if kind=="pre_update" and copies:raise RuntimeError("protected pre-update copy exists")
+            if kind=="pre_update" and len(copies)>=2:raise RuntimeError("protected pre-update pool full")
             if len(copies)>=4 or sum(m["bytes"] for m in copies)+MAX_BUNDLE>MAX_POOL:raise RuntimeError("backup pool full")
         elif action=="verify":
             uid=backup_id(uid);m=next((x for x in copies if x["id"]==uid),None)
