@@ -39,7 +39,8 @@ def errors():
 @asynccontextmanager
 async def thread_context(cm):
     # Always unwind the file lease and PG session on disconnect/cancellation.
-    value=await anyio.to_thread.run_sync(cm.__enter__)
+    with anyio.CancelScope(shield=True):
+        value=await anyio.to_thread.run_sync(cm.__enter__)
     try:
         yield value
     except BaseException as exc:

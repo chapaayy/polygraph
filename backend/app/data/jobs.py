@@ -201,7 +201,7 @@ class Jobs:
                 parsed=self.read(row)
                 if row["state"]=="queued":
                     # Validate actual content and mapping before announcing preview.
-                    self.sync.preview(parsed,**self.meta(row))
+                    view=self.sync.preview(parsed,**self.meta(row))
                     with admitted(self.manager,2048,1) as (conn,check):
                         conn.execute("""UPDATE import_jobs SET state='preview',file_digest=%s,attempts=0,
                             updated_at=now(),expires_at=now()+interval '1 hour' WHERE id=%s""",(parsed.file_digest,oid))
