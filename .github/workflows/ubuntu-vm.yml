@@ -1,6 +1,11 @@
 name: Clean Ubuntu VM
 on:
   workflow_dispatch:
+  # One targeted rerun when the acceptance harness itself changes.
+  push:
+    branches: [main]
+    paths:
+      - 'tests/integration/ubuntu-vm.sh'
 permissions:
   contents: read
 jobs:

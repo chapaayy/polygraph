@@ -4,8 +4,11 @@ set -Eeuo pipefail
 tmp="$(mktemp -d)"
 port=22222
 pidfile="$tmp/qemu.pid"
+writer_pid=""
+phase=setup
 cleanup() {
   if [[ -f "$pidfile" ]]; then kill "$(cat "$pidfile")" 2>/dev/null || true; fi
+  if [[ -n "$writer_pid" ]]; then kill "$writer_pid" 2>/dev/null || true; wait "$writer_pid" 2>/dev/null || true; fi
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -36,13 +39,31 @@ cloud-localds "$tmp/seed.iso" "$tmp/user-data" "$tmp/meta-data"
 [[ "$(git rev-parse --is-shallow-repository)" == false ]]
 git bundle create "$tmp/source.bundle" HEAD
 git bundle verify "$tmp/source.bundle"
-sshopts=(-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -i "$tmp/key" -p "$port")
+sshopts=(-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o LogLevel=ERROR -i "$tmp/key" -p "$port")
 guest() { ssh "${sshopts[@]}" ci@127.0.0.1 "$@"; }
 diagnose() {
   local rc="$1" line="$2"
   trap - ERR
-  echo "VM_ASSERTION_FAILED line=$line status=$rc"
-  guest 'sudo systemctl show polygraph.service polygraph-storage-guard.service polygraph-storage-guard.timer -p Id -p ActiveState -p SubState -p Result -p ExecMainStatus; sudo docker ps -a --filter label=com.docker.compose.project=polygraph --format "{{.Names}} {{.Status}}"; mountpoint /mnt/polygraph-storage; sudo python3 -c "import json; d=json.load(open(\"/run/polygraph-host/guard.json\")); print({k:d.get(k) for k in (\"allowed\",\"reason\",\"error\",\"measured_at\")})"' || true
+  echo "VM_ASSERTION_FAILED phase=$phase line=$line status=$rc"
+  if [[ -f "$tmp/writer.log" ]]; then
+    echo "Synthetic writer output:"
+    tail -20 "$tmp/writer.log"
+  fi
+  timeout 35s ssh "${sshopts[@]}" ci@127.0.0.1 'sudo systemctl show polygraph.service polygraph-storage-guard.service polygraph-storage-guard.timer polygraph-storage-watch.service polygraph-backup.service polygraph-updater.service -p Id -p ActiveState -p SubState -p Result -p ExecMainStatus -p ExecStartPre; sudo docker ps -a --filter label=com.docker.compose.project=polygraph --format "{{.Names}} {{.Status}}"; mountpoint /mnt/polygraph-storage; cat /proc/sys/kernel/random/boot_id' || true
+  timeout 30s ssh "${sshopts[@]}" ci@127.0.0.1 'sudo python3 -' <<'PY' || true
+import json,time
+try:
+    with open("/run/polygraph-host/guard.json","rb") as f:
+        raw=f.read(65537)
+    if len(raw)>65536:raise ValueError("guard bound")
+    d=json.loads(raw)
+    print("VM_GUARD", {k:d.get(k) for k in ("allowed","error","policy_error","measured_at","boot_id")})
+    print("VM_GUARD_AGE", round(time.monotonic()-d["measured_monotonic"],2))
+    print("VM_GUARD_FILESYSTEMS", {name:{k:fs.get(k) for k in ("allowed","available","reserve","infrastructure_headroom","inode_available","inode_reserve")} for name,fs in d.get("filesystems",{}).items()})
+except Exception as exc:
+    print("VM_GUARD_UNAVAILABLE",type(exc).__name__)
+PY
+  timeout 25s ssh "${sshopts[@]}" ci@127.0.0.1 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -v ON_ERROR_STOP=1 -c "SELECT state,count(*),coalesce(sum(remaining_bytes),0),coalesce(sum(remaining_inodes),0) FROM storage_objects GROUP BY state ORDER BY state"' || true
   return "$rc"
 }
 trap 'diagnose "$?" "$LINENO"' ERR
@@ -66,21 +87,49 @@ wait_poweroff() {
   done
   echo "Guest did not power off";return 1
 }
+phase=clean_install
 boot yes
 guest 'set -e; cloud-init status --wait; test "$(lsb_release -rs)" = 24.04; if command -v docker; then echo "Docker was preinstalled"; exit 1; fi; sudo mkfs.ext4 -F /dev/vdb; sudo mkdir -p /mnt/polygraph-storage; uuid=$(sudo blkid -s UUID -o value /dev/vdb); echo "UUID=$uuid /mnt/polygraph-storage ext4 defaults,nofail,x-systemd.device-timeout=8s 0 2" | sudo tee -a /etc/fstab; sudo mount /mnt/polygraph-storage; mountpoint -q /mnt/polygraph-storage'
 scp -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$tmp/key" -P "$port" "$tmp/source.bundle" ci@127.0.0.1:/tmp/source.bundle
 guest 'set -e; git init -b main ~/polygraph; git -C ~/polygraph fetch /tmp/source.bundle HEAD; git -C ~/polygraph checkout -B main FETCH_HEAD; cd ~/polygraph; sudo env DOMAIN=localhost STORAGE_ROOT=/mnt/polygraph-storage REQUIRE_MOUNT=1 bash scripts/install.sh'
 guest 'set -e; sudo systemctl is-active --quiet polygraph.service; sudo systemctl is-enabled --quiet polygraph.service; sudo systemctl is-enabled --quiet polygraph-storage-guard.timer; sudo systemctl start polygraph-storage-guard.service; sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -U postgres -d polygraph -v ON_ERROR_STOP=1 -c "CREATE TABLE vm_probe(value text); INSERT INTO vm_probe VALUES (123);"'
-# Start a real in-flight storage writer; it will be terminated during guest reboot.
-guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -d api python -c "from backend.app.config import storage; from uuid import uuid4; import time; m=storage(); cm=m.open_temp(\"uploads\",uuid4(),1048576); w=cm.__enter__(); w.write(b\"inflight\"*1024); time.sleep(600)"'
+# Observe the real writer instead of losing errors from detached docker exec.
+phase=inflight
+ssh "${sshopts[@]}" ci@127.0.0.1 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T api python -u -' >"$tmp/writer.log" 2>&1 <<'PY' &
+from backend.app.config import storage
+from backend.app.storage.guard import snapshot
+from uuid import UUID
+import os,time
+try:
+    m=storage()
+    with m.open_temp("uploads",UUID("11111111-1111-4111-8111-111111111111"),1048576) as w:
+        w.write(b"inflight"*1024)
+        print("VM_WRITER_STAGING",flush=True)
+        time.sleep(600)
+except Exception as exc:
+    print("VM_WRITER_ERROR",type(exc).__name__,flush=True)
+    s=snapshot(os.environ["STORAGE_ID"])
+    print("VM_WRITER_GUARD",{k:s.get(k) for k in ("status","allowed","error")},flush=True)
+    raise SystemExit(1) from None
+PY
+writer_pid=$!
 for i in $(seq 1 20); do
-  n="$(guest "sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -c \"SELECT count(*) FROM storage_objects WHERE state='staging' AND remaining_bytes>0\"" || true)"
+  if ! kill -0 "$writer_pid" 2>/dev/null; then
+    writer_rc=0
+    wait "$writer_pid" || writer_rc=$?
+    echo "VM_WRITER_EXIT_BEFORE_REBOOT status=$writer_rc"
+    false
+  fi
+  n="$(guest "sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -v ON_ERROR_STOP=1 -c \"SELECT count(*) FROM storage_objects WHERE task_id='11111111-1111-4111-8111-111111111111' AND state='staging' AND remaining_bytes>0\"" || true)"
   [[ "$n" = 1 ]] && break
   sleep 1
 done
 [[ "$n" = 1 ]]
 guest 'sudo find /mnt/polygraph-storage/temporary/uploads -type f | grep -q .'
+grep -qx VM_WRITER_STAGING "$tmp/writer.log"
+kill -0 "$writer_pid"
 echo STAGE1_VM_INFLIGHT_OK
+phase=reboot
 old="$(guest cat /proc/sys/kernel/random/boot_id)"
 guest 'sudo reboot' || true
 # Wait until SSH reports a different boot ID, not merely a running service.
@@ -91,7 +140,13 @@ for i in $(seq 1 180); do
   sleep 5
 done
 [[ -n "$new" && "$new" != "$old" ]]
+echo STAGE1_VM_BOOT_ID_CHANGED
+wait "$writer_pid" || true
+writer_pid=""
+phase=reboot_service_health
 guest 'set -e; for i in $(seq 1 90); do sudo systemctl is-active --quiet polygraph.service && break; sleep 2; done; sudo systemctl is-active --quiet polygraph.service; mountpoint -q /mnt/polygraph-storage; sudo systemctl is-enabled --quiet polygraph-storage-guard.timer; sudo systemctl is-active --quiet polygraph-storage-guard.timer; for name in postgres api worker caddy; do id=$(sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml ps -q "$name"); test -n "$id"; test "$(sudo docker inspect -f "{{.State.Health.Status}}" "$id")" = healthy; done; sudo curl --fail --silent --show-error --cacert /mnt/polygraph-storage/infrastructure/caddy/data/caddy/pki/authorities/local/root.crt https://localhost/api/ready | grep -q ready'
+echo STAGE1_VM_REBOOT_SERVICES_HEALTHY
+phase=reboot_data_and_cleanup
 guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -c "SELECT value FROM vm_probe"' | grep -qx 123
 guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -c "SELECT count(*) FROM storage_objects"' | grep -qx 0
 guest 'set -e; files=$(sudo find /mnt/polygraph-storage/temporary/uploads -type f -print -quit); test -z "$files"'
@@ -99,11 +154,13 @@ guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/p
 guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -c "SELECT coalesce(sum(remaining_bytes),0),coalesce(sum(remaining_inodes),0) FROM storage_objects"' | grep -qx '0|0'
 echo STAGE1_VM_REBOOT_RECOVERY_OK
 # Boot the same OS without the required storage disk. No fallback to root FS.
+phase=missing_mount
 guest 'sudo poweroff' || true
 wait_poweroff
 boot no
 guest 'set -e; for i in $(seq 1 60); do if sudo systemctl is-failed --quiet polygraph.service; then break; fi; sleep 2; done; if mountpoint -q /mnt/polygraph-storage; then echo "unexpected mount"; exit 1; fi; if sudo systemctl is-active --quiet polygraph.service; then echo "unexpected active service"; exit 1; fi; files=$(sudo find /mnt/polygraph-storage -mindepth 1 -print -quit); test -z "$files"; containers=$(sudo docker ps --filter label=com.docker.compose.project=polygraph --format "{{.ID}}"); test -z "$containers"; sudo systemctl start polygraph-storage-guard.service; sudo python3 -c "import json; s=json.load(open(\"/run/polygraph-host/guard.json\")); assert s[\"allowed\"] is False"; echo "no root fallback verified"'
 echo STAGE1_VM_MISSING_MOUNT_OK
+phase=return_mount
 guest 'sudo poweroff' || true
 wait_poweroff
 boot yes
