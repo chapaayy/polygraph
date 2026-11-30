@@ -82,3 +82,6 @@ def storage_status(request:Request):
     except Exception:
         result["registry_status"]="unavailable"
     return result
+
+from .import_api import router as import_router
+app.include_router(import_router(admin,same_origin,storage))

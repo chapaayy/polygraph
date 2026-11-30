@@ -126,7 +126,7 @@ class Jobs:
         with self.manager.transaction() as conn:
             if not pending:
                 pending=conn.execute("SELECT 1 FROM storage_objects WHERE task_id=%s AND category='uploads'",(oid,)).fetchone() is not None
-            conn.execute("""UPDATE import_jobs SET cleanup_pending=%s,object_id=CASE WHEN %s THEN object_id ELSE NULL END
+            conn.execute("""UPDATE import_jobs SET cleanup_pending=%s,updated_at=now(),object_id=CASE WHEN %s THEN object_id ELSE NULL END
                             WHERE id=%s AND state=ANY(%s)""",(pending,pending,oid,list(TERMINAL)))
 
     def read(self,row):
@@ -234,7 +234,7 @@ class Jobs:
                 with self.connect() as conn:
                     rows=conn.execute("""SELECT id FROM import_jobs WHERE state IN ('uploading','queued','confirmed','applying')
                          OR (state='preview' AND expires_at<=now())
-                         OR (state=ANY(%s) AND cleanup_pending)
+                         OR (state=ANY(%s) AND cleanup_pending AND updated_at<=now()-interval '10 seconds')
                          ORDER BY created_at,id LIMIT 16""",(list(TERMINAL),)).fetchall()
                 for row in rows:
                     try:

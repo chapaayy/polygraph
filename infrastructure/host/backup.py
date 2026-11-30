@@ -59,6 +59,9 @@ def verify(config, dump, target):
                   "-c","SELECT count(*) FROM storage_objects",capture_output=True,text=True)
         if result.stdout.strip()!="0":
             raise RuntimeError("temporary storage registry data present in backup")
+        confirmations=pg(config,"psql","-XAt","-U","postgres","-d",target,"-v","ON_ERROR_STOP=1",
+                         "-c","SELECT count(*) FROM import_confirmations",capture_output=True,text=True)
+        if confirmations.stdout.strip()!="0": raise RuntimeError("temporary confirmation data present in backup")
         # Verify migration metadata survived.
         pg(config,"psql","-XAt","-U","postgres","-d",target,"-v","ON_ERROR_STOP=1",
            "-c","SELECT version_num FROM alembic_version",stdout=subprocess.DEVNULL)

@@ -1,0 +1,113 @@
+<script setup lang="ts">
+import {ref,onMounted,onUnmounted,computed} from 'vue'
+type Source={source_id:string,scope_id:string,name:string,scope_key:string,source_at:string|null}
+type Job={id:string,filename:string,state:string,source_at:string,coverage:string,error_code:string|null,cleanup_pending:boolean,created_at:string,revision:number|null}
+type Proposal={kind:string,date?:string,note?:string,candidates?:string[],reason?:string}
+type Plan={proposal:Proposal,initial:boolean,local_plan:{kind:string,date:string|null,note:string|null}|null}
+type Preview={token:string,status:string,errors:{code:string,sheet?:number,row?:number,product?:string}[],counts:Record<string,number>,rows:number,orders:number,products:number,observations:number,potential_duplicate_rows:number,requires_shrink_confirmation:boolean,plans:Record<string,Plan>,changes:Record<string,string[]>,diff:Record<string,string[]>}
+const sources=ref<Source[]>([]), history=ref<Job[]>([]), active=ref<Job|null>(null), preview=ref<Preview|null>(null)
+const scope=ref(''), name=ref(''), scopeName=ref('Основная выгрузка'), sourceAt=ref(''), version=ref(''), coverage=ref('unknown')
+const selected=ref<File|null>(null), error=ref(''), busy=ref(false), shrink=ref(false), choices=ref<Record<string,string>>({})
+const offset=ref(0), progress=ref(0)
+let timer:ReturnType<typeof setInterval>|undefined, alive=true, polling=false, uploadRequest:XMLHttpRequest|null=null
+const pending=['uploading','queued','confirmed','applying']
+const labels:Record<string,string>={uploading:'Загрузка',queued:'В очереди',preview:'Предпросмотр',confirmed:'Подтверждён',applying:'Применение',applied:'Принят',noop:'Без изменений',failed:'Ошибка',cancelled:'Отменён',expired:'Истёк'}
+const diffs:Record<string,string>={new:'Новые',changed:'Изменились',unchanged:'Без изменений',returned:'Вернулись',missing:'Нет в полной выгрузке'}
+const codes:Record<string,string>={preview_changed:'Данные изменились. Откройте свежий предпросмотр.',older:'Выгрузка старше принятой.',version_conflict:'Конфликт версии выгрузки.',import_busy:'Обработка занята. Повторите действие.',invalid_or_unsupported_xlsx:'Некорректная или неподдерживаемая книга Excel.',insufficient_storage:'Недостаточно места.',critical_mapping_conflict:'Конфликт исходных данных.',queue_full:'Очередь заполнена.',preview_expired:'Истёк срок предпросмотра.',upload_aborted:'Загрузка прервана.',confirm_plan_year:'Подтвердите неполные даты.',confirm_empty_or_shrunk:'Подтвердите уменьшение полной выгрузки.'}
+function explain(code:string){return codes[code]||code}
+async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
+  const r=await fetch('/api/imports'+path,{method,headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})
+  if(!r.ok){const v=await r.json().catch(()=>({detail:'HTTP '+r.status}));throw Error(typeof v.detail==='string'?explain(v.detail):'Проверьте параметры')}
+  return r.json() as Promise<T>
+}
+function fail(e:unknown){error.value=e instanceof Error?e.message:'Сервис недоступен'}
+async function loadSources(){sources.value=await api<Source[]>('/sources');if(!sources.value.some(s=>s.scope_id===scope.value))scope.value=sources.value[0]?.scope_id||''}
+async function loadHistory(){history.value=await api<Job[]>('?limit=30&offset='+offset.value)}
+async function createSource(){busy.value=true;error.value='';try{const s=await api<{scope_id:string}>('/sources','POST',{name:name.value,scope_key:scopeName.value});await loadSources();scope.value=s.scope_id;name.value=''}catch(e){fail(e)}finally{busy.value=false}}
+function chooseFile(e:Event){selected.value=(e.target as HTMLInputElement).files?.[0]||null}
+async function upload(){
+  const file=selected.value,s=sources.value.find(x=>x.scope_id===scope.value)
+  if(!file||!s||!sourceAt.value)return
+  if(file.size>20*1024*1024||!file.size){error.value='Допустимый размер файла: до 20 MiB';return}
+  busy.value=true;error.value='';progress.value=0;preview.value=null;active.value=null
+  try{
+    const query=new URLSearchParams({source:s.source_id,scope:s.scope_id,filename:file.name,source_at:sourceAt.value+':00+04:00',coverage:coverage.value})
+    if(version.value)query.set('source_version',version.value)
+    const result=await new Promise<Job>((resolve,reject)=>{
+      const x=new XMLHttpRequest();uploadRequest=x
+      x.open('POST','/api/imports/upload?'+query);x.setRequestHeader('Content-Type','application/octet-stream')
+      x.upload.onprogress=e=>{if(e.lengthComputable)progress.value=Math.round(e.loaded*100/e.total)}
+      x.onload=()=>{try{const v=JSON.parse(x.responseText);if(x.status===202)resolve(v);else reject(Error(explain(typeof v.detail==='string'?v.detail:'Ошибка загрузки')))}catch{reject(Error('HTTP '+x.status))}}
+      x.onerror=()=>reject(Error('Связь потеряна'));x.onabort=()=>reject(Error('Загрузка отменена'));x.send(file)
+    })
+    active.value=result;selected.value=null;await loadHistory()
+  }catch(e){fail(e)}finally{uploadRequest=null;busy.value=false}
+}
+async function openJob(id:string){busy.value=true;error.value='';preview.value=null;choices.value={};shrink.value=false;try{active.value=await api<Job>('/'+id);if(active.value.state==='preview')await loadPreview()}catch(e){fail(e)}finally{busy.value=false}}
+async function loadPreview(){
+  if(!active.value)return
+  const p=await api<Preview>('/'+active.value.id+'/preview')
+  preview.value=p;choices.value={};shrink.value=false
+}
+async function poll(){
+  if(!alive||polling||busy.value)return
+  polling=true
+  try{
+    if(active.value&&pending.includes(active.value.state)){
+      const old=active.value.state;active.value=await api<Job>('/'+active.value.id)
+      if(active.value.state==='preview'&&old!=='preview'){await loadHistory();try{await loadPreview()}catch(e){fail(e)}}
+      if(!pending.includes(active.value.state)){await loadHistory();await loadSources()}
+    }else if(active.value?.cleanup_pending&&active.value.state!=='preview'){
+      active.value=await api<Job>('/'+active.value.id)
+    }
+  }catch(e){fail(e)}finally{polling=false}
+}
+const canConfirm=computed(()=>!!preview.value&&['apply','noop'].includes(preview.value.status)&&!preview.value.errors.length&&(!preview.value.requires_shrink_confirmation||shrink.value||preview.value.status==='noop')&&(preview.value.status==='noop'||Object.entries(preview.value.plans).every(([k,v])=>!v.initial||v.proposal.kind!=='proposal'||!!choices.value[k])))
+async function confirm(){if(!active.value||!preview.value||!canConfirm.value)return;busy.value=true;error.value='';try{active.value=await api<Job>('/'+active.value.id+'/confirm','POST',{token:preview.value.token,allow_shrink:shrink.value,choices:choices.value});preview.value=null;await loadHistory()}catch(e){fail(e)}finally{busy.value=false}}
+async function cancel(){if(!active.value)return;busy.value=true;try{active.value=await api<Job>('/'+active.value.id+'/cancel','POST',{});preview.value=null;await loadHistory()}catch(e){fail(e)}finally{busy.value=false}}
+async function page(delta:number){offset.value=Math.max(0,offset.value+delta);try{await loadHistory()}catch(e){fail(e)}}
+function localDate(s:string){return new Date(s).toLocaleString('ru-RU',{timeZone:'Europe/Samara'})}
+onMounted(async()=>{try{await loadSources();await loadHistory()}catch(e){fail(e)}if(alive)timer=setInterval(poll,2000)})
+onUnmounted(()=>{alive=false;if(timer)clearInterval(timer);uploadRequest?.abort()})
+</script>
+<template>
+  <section class="import-panel">
+    <h1>Импорт выгрузки 1С</h1>
+    <p v-if="error" role="alert" class="err">{{error}}</p>
+    <details v-if="!sources.length" open><summary>Создать источник данных</summary>
+      <form class="import-form" @submit.prevent="createSource"><label>Название<input v-model="name" required maxlength="200"></label><label>Набор выгрузки<input v-model="scopeName" required maxlength="200"></label><button :disabled="busy">Создать</button></form>
+    </details>
+    <details v-else><summary>Добавить источник</summary><form class="import-form" @submit.prevent="createSource"><label>Название<input v-model="name" required maxlength="200"></label><label>Набор<input v-model="scopeName" required maxlength="200"></label><button :disabled="busy">Создать</button></form></details>
+    <form class="import-form" @submit.prevent="upload">
+      <label>Источник<select v-model="scope" required><option value="" disabled>Выберите источник</option><option v-for="s in sources" :key="s.scope_id" :value="s.scope_id">{{s.name}} — {{s.scope_key}}</option></select></label>
+      <label>Дата и время выгрузки (Самара)<input type="datetime-local" v-model="sourceAt" required step="60"></label>
+      <label>Версия источника (необязательно)<input v-model="version" maxlength="200"></label>
+      <label>Охват<select v-model="coverage"><option value="unknown">Неизвестный</option><option value="partial">Частичный</option><option value="complete">Полный — отмечать отсутствие</option></select></label>
+      <label>Файл Excel<input type="file" accept=".xlsx" @change="chooseFile" required></label>
+      <button :disabled="busy||!selected||!scope">Загрузить</button>
+    </form>
+    <p class="hint">Дата выгрузки не равна дате загрузки. Отсутствие продукции не означает выполнение.</p>
+    <div v-if="uploadRequest||busy&&progress>0" role="status">Загрузка {{progress}}% <button type="button" @click="uploadRequest?.abort()">Отменить передачу</button></div>
+    <section v-if="active" class="job">
+      <h2>{{active.filename}} — {{labels[active.state]||active.state}}</h2>
+      <p v-if="active.error_code" role="alert">{{explain(active.error_code)}}</p>
+      <p v-if="active.cleanup_pending&&['applied','noop','failed','cancelled','expired'].includes(active.state)">Очистка временных данных ожидает завершения.</p>
+      <div class="actions"><button v-if="active.state==='preview'" :disabled="busy" @click="openJob(active.id)">Обновить предпросмотр</button><button v-if="['queued','preview','confirmed'].includes(active.state)" :disabled="busy" @click="cancel">Отменить импорт</button></div>
+      <template v-if="preview">
+        <p>Строк: {{preview.rows}} · Заявок: {{preview.orders}} · Продукции: {{preview.products}} · Наблюдений: {{preview.observations}} · Возможных дублей: {{preview.potential_duplicate_rows}}</p>
+        <p v-if="preview.status!=='apply'" role="status">{{preview.status==='noop'?'Совпадает с принятой выгрузкой':explain(preview.status)}}</p>
+        <details v-for="(n,k) in preview.counts" :key="k"><summary>{{diffs[String(k)]||k}}: {{n}}</summary><ul class="compact"><li v-for="id in preview.diff[String(k)]" :key="id">{{id}} <span v-if="preview.changes[id]">— {{preview.changes[id].join(', ')}}</span></li></ul></details>
+        <ul v-if="preview.errors.length" class="err"><li v-for="(e,i) in preview.errors" :key="i">{{e.code}} {{e.product||''}} {{e.row?'строка '+e.row:''}}</li></ul>
+        <details><summary>Предложения ручных сроков</summary><div class="table-wrap"><table><thead><tr><th>Номер</th><th>Из Excel</th><th>Текущий план</th><th>Выбор</th></tr></thead><tbody><tr v-for="(p,k) in preview.plans" :key="k"><td>{{k}}</td><td>{{p.proposal.date||p.proposal.note||p.proposal.candidates?.join(' / ')||p.proposal.reason||'Не задан'}}</td><td>{{p.local_plan?.date||p.local_plan?.note||p.local_plan?.kind||'Новая позиция'}}</td><td><select v-if="p.initial&&p.proposal.kind==='proposal'" v-model="choices[k]"><option value="">Подтвердите</option><option v-for="d in p.proposal.candidates" :key="d">{{d}}</option><option value="skip">Не назначать</option></select><span v-else-if="!p.initial">Сохранить текущий</span></td></tr></tbody></table></div></details>
+        <label v-if="preview.requires_shrink_confirmation"><input type="checkbox" v-model="shrink"> Подтверждаю пустую или резко уменьшившуюся полную выгрузку.</label>
+        <button :disabled="busy||!canConfirm" @click="confirm">Подтвердить импорт</button>
+      </template>
+    </section>
+    <h2>История загрузок</h2><button @click="loadHistory().catch(fail)">Обновить</button>
+    <div class="table-wrap"><table><thead><tr><th>Файл</th><th>Дата выгрузки</th><th>Охват</th><th>Состояние</th><th>Ревизия</th></tr></thead><tbody><tr v-for="j in history" :key="j.id"><td><button class="link" @click="openJob(j.id)">{{j.filename}}</button></td><td>{{localDate(j.source_at)}}</td><td>{{j.coverage}}</td><td>{{labels[j.state]||j.state}}<small v-if="j.error_code"> · {{explain(j.error_code)}}</small></td><td>{{j.revision??'—'}}</td></tr></tbody></table></div>
+    <p v-if="!history.length">Загрузок пока нет.</p><div class="actions"><button :disabled="offset===0" @click="page(-30)">Назад</button><button :disabled="history.length<30" @click="page(30)">Далее</button></div>
+  </section>
+</template>
+<style scoped>
+.import-panel h2{font-size:17px;margin:20px 0 8px}.import-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;align-items:end;margin:12px 0}.import-form label{display:grid;gap:4px;font-size:13px}.import-form input,.import-form select{min-width:0;width:100%}.hint{color:#606971;font-size:13px}.err{color:#a22626}.job{border:1px solid #d5d9de;background:white;padding:12px;margin:16px 0}.actions{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.table-wrap{overflow:auto;max-height:430px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:7px 9px;border-bottom:1px solid #ddd}th{position:sticky;top:0;background:#f0f2f5}.link{border:0;background:none;color:#2459a1;padding:0;text-align:left}.compact{max-height:180px;overflow:auto}details{margin:8px 0}summary{cursor:pointer}small{color:#676767}
+</style>

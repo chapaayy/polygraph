@@ -2,7 +2,11 @@
     skip_install_trust
 }
 {$DOMAIN} {
-    request_body {
+    request_body /api/imports/upload {
+        max_size 20MiB
+    }
+    @smallBody not path /api/imports/upload
+    request_body @smallBody {
         max_size 1MB
     }
     header {
