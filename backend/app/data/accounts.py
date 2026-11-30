@@ -10,9 +10,9 @@ from .write import admitted
 from .local import RevisionConflict
 
 ROLES={
-    "admin":("read","plan","import","admin"),
-    "planner":("read","plan"),
-    "importer":("read","import"),
+    "admin":("read","plan","import","export","admin"),
+    "planner":("read","plan","export"),
+    "importer":("read","import","export"),
     "viewer":("read",),
 }
 

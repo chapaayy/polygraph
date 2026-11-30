@@ -117,3 +117,6 @@ from .import_api import router as import_router
 app.include_router(import_router(can_import,same_origin,storage))
 from .production_api import router as production_router
 app.include_router(production_router(can_read,can_plan,admin,same_origin,storage))
+
+from .export_api import router as export_router
+app.include_router(export_router(require('export'),same_origin,storage))

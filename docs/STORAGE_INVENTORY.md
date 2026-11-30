@@ -105,3 +105,5 @@ One original object in existing uploads category, max 20MiB/128MiB pool/1h TTL, 
 
 ### Stage 5 initial export read model
 Read-only PG snapshot, max1000 products/2000 observations/40000 cells/4MiB canonical values, pages 50 products and 5 observations; existing PG temp_file_limit and infrastructure headroom, host and storage guard before export. No new path or persistent workbook. One bounded RAM generation planned, no scratch for initial maximum; reject larger exports explicitly. Actual renderer and indirect writes tests pending.
+
+- Stage5 renderer: no persistent or temporary XLSX, stdlib zipfile direct member writes to bounded BytesIO (8MiB compressed, 32MiB XML, 4MiB typed logical payload), one API process-wide lock through generation and response send (60s deadline), no new runtime dependency or Docker path. PG queries bounded by existing temp_file_limit/headroom and guard; preset DB/WAL/index writes use admitted, max1000 config rows, <=32KiB canonical, schema version only, no selection IDs stored. Backup includes preset metadata only. Real file-write audit and crash/disconnect tests pending.

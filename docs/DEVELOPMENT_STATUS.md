@@ -176,3 +176,5 @@
 
 ## Этап 5 — начальная реализация (приёмка открыта)
 - Независимая разработка пока идёт Production browser этапа 4. Shared ProductionStore predicates extended with explicit category union, selection and ranges; same read-only PG snapshot for export across pages and full observations. Preliminary completion policy: unknown separate, incomplete/completed empty until confirmed vocabulary. Three row units, preserve exact observation identity, aggregate distinct values without sum, bounded 1000 products/2000 observations/40000 cells/4MiB logical cells; token binds scope/revision/policy/config/rows. Renderer/API/templates/UI/tests pending. No new file writes.
+
+- Stage5 initial XLSX renderer uses stdlib zipfile with bounded BytesIO, row-by-row XML, no tempfile or new dependency. 0009 export_presets stores only configurations (max1000, <=32KiB canonical, optimistic revisions), personal/shared admin-managed. Export permission admin/planner/importer, viewer read-only. API preview/download requires same token; ASGI lock held through streamed output/disconnect; 8MiB compressed /32MiB XML cap, 60s send deadline. Tests and UI pending. No acceptance claimed.

@@ -8,6 +8,7 @@ on:
       - 'backend/app/config.py'
       - 'backend/app/import_api.py'
       - 'backend/app/production_api.py'
+      - 'backend/app/export_api.py'
       - 'backend/app/auth.py'
       - 'backend/app/main.py'
       - 'tests/integration/test_import_jobs.py'
