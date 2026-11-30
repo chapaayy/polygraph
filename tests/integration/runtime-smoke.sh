@@ -64,9 +64,32 @@ dc exec -T postgres psql -XAt -U postgres -d polygraph -c 'SELECT value FROM sta
 # Independent preflight and backup with actual verified isolated restore.
 host() { sudo bash -c 'cd "$1/current"; shift; exec env PYTHONDONTWRITEBYTECODE=1 python3 "$@"' _ "$BASE" "$@"; }
 host -m infrastructure.host.preflight --config "$CONFIG" --mode update
+# A real committed temporary object must NOT be copied into backup.
+temporary_id="$(dc exec -T api python - <<'PY'
+from backend.app.config import storage
+from uuid import uuid4
+with storage().open_temp("uploads",uuid4(),4096) as w:
+    w.write(b"synthetic temporary input")
+print(w.object.id)
+PY
+)"
+[[ "$temporary_id" =~ ^[0-9a-f-]{36}$ ]]
+dc exec -T postgres psql -XAt -U postgres -d polygraph -c 'SELECT count(*) FROM storage_objects' | grep -qx 1
 host -m infrastructure.host.backup --config "$CONFIG" create
 id="$(sudo find "$BASE/storage/backups/scheduled" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')"
 host -m infrastructure.host.backup --config "$CONFIG" verify --id "$id"
+dc exec -T api python - "$temporary_id" <<'PY'
+from backend.app.config import storage
+from backend.app.storage.manager import Object
+from uuid import UUID
+import sys
+obj=Object(UUID(sys.argv[1]),"uploads")
+m=storage()
+with m.lease(obj) as f:
+    assert f.read()==b"synthetic temporary input"
+assert m.delete(obj)
+print("BACKUP_TEMP_EXCLUSION_OK")
+PY
 # Verify the restored dump actually contains the test data, not just a schema.
 dc exec -T postgres createdb -U postgres stage1_restore_test
 trap 'dc exec -T postgres dropdb -U postgres --if-exists stage1_restore_test || true' EXIT

@@ -15,7 +15,7 @@ import subprocess
 from uuid import uuid4,UUID
 
 from backend.app.storage.paths import Paths
-from backend.app.storage.catalog import CATEGORIES, MIB
+from backend.app.storage.catalog import CATEGORIES, MIB, PG_OPERATIONAL_HEADROOM
 from backend.app.storage.host import _open_root, _mount_id, GIB
 from infrastructure.host.settings import read_config
 from infrastructure.host.preflight import check,validate_tree
@@ -109,7 +109,12 @@ def run(config,action,backup_id=None):
             recover(config,pending)
             folder=directory/str(UUID(backup_id))
             dump=validate_backup(folder)
-            check([(root,3*dbsize(config)+128*MIB,4096)])
+            # A previous backup can be larger than the current live database.
+            meta=json.loads((folder/"manifest.json").read_text())
+            original_size=meta.get("database_bytes",MAX_DUMP)
+            if type(original_size) is not int or not 0<original_size<=MAX_DUMP:
+                raise RuntimeError("invalid backup database size metadata")
+            check([(root,PG_OPERATIONAL_HEADROOM+3*max(dbsize(config),original_size)+128*MIB,4096)])
             identity=uuid4()
             pending.mkdir(mode=0o700);sync_dir(directory)
             write_json(pending/"intent.json",{"id":str(identity)})
@@ -129,7 +134,7 @@ def run(config,action,backup_id=None):
             raise RuntimeError("local backup retention budget full")
         size=dbsize(config)
         if size>MAX_DUMP: raise RuntimeError("database exceeds initial backup budget")
-        check([(root,MAX_DUMP+3*size+128*MIB,8192)])
+        check([(root,PG_OPERATIONAL_HEADROOM+MAX_DUMP+3*size+128*MIB,8192)])
         identity=uuid4()
         pending.mkdir(mode=0o700)
         sync_dir(directory)
@@ -153,12 +158,12 @@ def run(config,action,backup_id=None):
                     total+=len(chunk)
                     if total>MAX_DUMP: raise RuntimeError("dump exceeds byte budget")
                     # Re-evaluate free space during stream, including restore peak.
-                    check([(root,len(chunk)+3*size+128*MIB,4096)])
+                    check([(root,PG_OPERATIONAL_HEADROOM+len(chunk)+3*size+128*MIB,4096)])
                     f.write(chunk)
                 f.flush();os.fsync(f.fileno())
             if proc.wait(timeout=180)!=0: raise RuntimeError("pg_dump failed")
             verify(config,dump,target)
-            write_json(pending/"manifest.json",{"id":str(identity),"bytes":total,"sha256":checksum(dump),"verified":True})
+            write_json(pending/"manifest.json",{"id":str(identity),"bytes":total,"database_bytes":size,"sha256":checksum(dump),"verified":True})
             os.rename(pending,directory/str(identity))
             sync_dir(directory)
             print("BACKUP_VERIFIED",identity)

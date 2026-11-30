@@ -72,8 +72,10 @@ class StorageManager:
         ri = self.reserve_inodes if self.reserve_inodes is not None else max(1024, (s.f_files+19)//20)
         if not s.f_files or not unit:
             raise UnsafeStorage("filesystem metrics unavailable")
-        device = os.fstat(fd).st_dev
-        outstanding = conn.execute("SELECT coalesce(sum(remaining_bytes),0) AS b, coalesce(sum(remaining_inodes),0) AS i FROM storage_objects WHERE device=%s", (device,)).fetchone()
+        # Registry belongs to the single, UUID-identified deployment root.
+        # Linux device numbers can change across reboot; never drop old promises
+        # from accounting just because the kernel assigned a different number.
+        outstanding = conn.execute("SELECT coalesce(sum(remaining_bytes),0) AS b, coalesce(sum(remaining_inodes),0) AS i FROM storage_objects").fetchone()
         if available-rb-self.infrastructure_bytes-outstanding["b"]-extra < 0 or s.f_favail-ri-outstanding["i"]-inodes < 0:
             raise InsufficientStorage("filesystem protective reserve would be violated")
 
@@ -165,9 +167,9 @@ class StorageManager:
                 fd=os.open(object_name(obj.id), os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=directory)
                 stream=stack.enter_context(os.fdopen(fd,"rb"))
                 s=_inspect(fd,directory)
-                if (s.st_dev,s.st_ino,s.st_size)!=(row["device"],row["inode"],row["logical_bytes"]):
+                if (s.st_ino,s.st_size)!=(row["inode"],row["logical_bytes"]):
                     raise UnsafeStorage("object identity changed")
-                conn.execute("UPDATE storage_objects SET expires_at=now()+make_interval(secs=>%s),updated_at=now() WHERE id=%s",(CATEGORIES[obj.category].ttl,obj.id))
+                conn.execute("UPDATE storage_objects SET device=%s,expires_at=now()+make_interval(secs=>%s),updated_at=now() WHERE id=%s",(s.st_dev,CATEGORIES[obj.category].ttl,obj.id))
             yield stream
 
     def _remove(self, directory, obj, *, expired_only):
@@ -176,8 +178,9 @@ class StorageManager:
             row=conn.execute("SELECT *, expires_at<=now() AS expired FROM storage_objects WHERE id=%s AND category=%s",(obj.id,obj.category)).fetchone()
             if not row or (expired_only and not row["expired"]):
                 return False
-            if row["device"]!=os.fstat(directory).st_dev:
-                raise UnsafeStorage("registered device changed; manual reconciliation required")
+            # Paths has already authenticated the deployment root marker and
+            # category mount. Device number is a measurement, not durable identity.
+            # The UUID filename and recorded inode are checked before unlink.
             conn.execute("UPDATE storage_objects SET state='deleting',updated_at=now() WHERE id=%s",(obj.id,))
         try:
             try:

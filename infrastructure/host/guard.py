@@ -4,6 +4,7 @@ Physical PGDATA includes WAL and indexes; component measurements are diagnostic
 and must never be added to the total. Docker attribution is incomplete.
 """
 import argparse
+import fcntl
 from dataclasses import asdict
 import json
 import os
@@ -11,7 +12,7 @@ from pathlib import Path
 import subprocess
 import stat
 import time
-from backend.app.storage.host import filesystem,measure_tree,GIB
+from backend.app.storage.host import filesystem,measure_tree,GIB,_open_root
 from backend.app.storage.catalog import CATEGORIES, PG_OPERATIONAL_HEADROOM
 from backend.app.storage.paths import Paths
 from infrastructure.host.settings import read_config
@@ -92,7 +93,7 @@ def expire_bootstrap():
     except FileNotFoundError:
         pass
 
-def main():
+def collect():
     expire_bootstrap()
     parser=argparse.ArgumentParser()
     parser.add_argument("--config",required=True)
@@ -130,5 +131,14 @@ def main():
         current["details_at"]=time.time()
         current["details_monotonic"]=time.monotonic()
         publish(current)
+
+def main():
+    # systemd and manual force-details share the same lock, with no persistent lock file.
+    fd=_open_root(str(OUT))
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX)
+        collect()
+    finally:
+        os.close(fd)
 
 if __name__=="__main__": main()

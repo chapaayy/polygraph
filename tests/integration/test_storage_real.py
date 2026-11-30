@@ -235,3 +235,24 @@ class RealStorage(unittest.TestCase):
         finally:
             rx.close()
             if p.is_alive(): p.kill();p.join()
+
+    def test_device_number_change_does_not_strand_reservation(self):
+        # Actual files and database; model the persisted kernel device number
+        # from a previous boot (the mount identity is still the same).
+        ctx=mp.get_context("spawn")
+        rx,tx=ctx.Pipe(duplex=False)
+        p=ctx.Process(target=crash,args=(tx,))
+        p.start();tx.close()
+        try:
+            self.assertTrue(rx.poll(30))
+            oid=rx.recv()
+            p.join(20)
+            self.assertEqual(p.exitcode,-signal.SIGKILL)
+            with psycopg.connect(DSN) as conn:
+                conn.execute("UPDATE storage_objects SET device=device+1 WHERE id=%s",(oid,))
+            self.assertEqual(service().cleanup()["deleted"],1)
+            self.assertEqual(self.count(),0)
+            self.assertFalse((Path(ROOT)/CATEGORIES["uploads"].path/oid).exists())
+        finally:
+            rx.close()
+            if p.is_alive(): p.kill();p.join()
