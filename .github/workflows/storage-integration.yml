@@ -38,7 +38,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r backend/requirements.txt
+      - run: |
+          python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r backend/requirements.txt
       - name: Mount real bounded ext4 filesystem
         run: |
           truncate -s 96M "$RUNNER_TEMP/polygraph.ext4"

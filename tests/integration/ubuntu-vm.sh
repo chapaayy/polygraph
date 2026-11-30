@@ -39,6 +39,12 @@ cloud-localds "$tmp/seed.iso" "$tmp/user-data" "$tmp/meta-data"
 [[ "$(git rev-parse --is-shallow-repository)" == false ]]
 git bundle create "$tmp/source.bundle" HEAD
 git bundle verify "$tmp/source.bundle"
+# A hosted runner may expose KVM only to root/group kvm. Grant the
+# disposable runner's group access, never modify a production host.
+if [[ -c /dev/kvm ]] && [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+  sudo chgrp "$(id -g)" /dev/kvm
+  sudo chmod g+rw /dev/kvm
+fi
 sshopts=(-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o LogLevel=ERROR -i "$tmp/key" -p "$port")
 guest() { ssh "${sshopts[@]}" ci@127.0.0.1 "$@"; }
 diagnose() {
@@ -63,6 +69,22 @@ try:
 except Exception as exc:
     print("VM_GUARD_UNAVAILABLE",type(exc).__name__)
 PY
+  timeout 30s ssh "${sshopts[@]}" ci@127.0.0.1 'sudo python3 -' <<'PY' || true
+import json,subprocess
+for name in ("postgres","api","worker","caddy","migrate"):
+    try:
+        ids=subprocess.check_output(["docker","ps","-aq","--filter","label=com.docker.compose.project=polygraph","--filter","label=com.docker.compose.service="+name],text=True,timeout=5).splitlines()
+        for cid in ids[:2]:
+            state=json.loads(subprocess.check_output(["docker","inspect","--format","{{json .State}}",cid],text=True,timeout=5))
+            health=state.get("Health",{})
+            reasons=[]
+            for check in health.get("Log",[])[-5:]:
+                msg=check.get("Output","").lower()
+                reason=next((x for x in ("timed out","timeout","http error 503","connection refused","no route","permission denied","traceback") if x in msg),"other")
+                reasons.append({"exit":check.get("ExitCode"),"reason":reason})
+            print("VM_SERVICE",name,{"state":state.get("Status"),"exit":state.get("ExitCode"),"oom":state.get("OOMKilled"),"health":health.get("Status"),"checks":reasons})
+    except Exception as exc:print("VM_SERVICE_UNAVAILABLE",name,type(exc).__name__)
+PY
   timeout 25s ssh "${sshopts[@]}" ci@127.0.0.1 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -v ON_ERROR_STOP=1 -c "SELECT state,count(*),coalesce(sum(remaining_bytes),0),coalesce(sum(remaining_inodes),0) FROM storage_objects GROUP BY state ORDER BY state"' || true
   return "$rc"
 }
@@ -71,6 +93,7 @@ boot() {
   local data="$1"
   local accel=(-accel tcg -cpu max)
   if [[ -r /dev/kvm && -w /dev/kvm ]]; then accel=(-accel kvm -cpu host); fi
+  echo "VM_ACCELERATOR: ${accel[*]}"
   local disk=()
   if [[ "$data" == yes ]]; then disk=(-drive "file=$tmp/storage.qcow2,if=virtio,format=qcow2"); fi
   qemu-system-x86_64 "${accel[@]}" -m 4096 -smp 4 -display none -daemonize -pidfile "$pidfile" \

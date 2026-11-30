@@ -67,6 +67,15 @@ cd "$RELEASE"
 if ! docker image inspect "polygraph-api:$SHA" "polygraph-caddy:$SHA" >/dev/null 2>&1; then
     docker compose --env-file "$CONFIG" --env-file "$BASE/config/storage-policy.env" build
 fi
+# Pull the exact pinned PostgreSQL image before the timed service start.
+# A slow registry/unpack must not consume the real readiness deadline.
+PG_IMAGE="$(docker compose --env-file "$CONFIG" --env-file "$BASE/config/storage-policy.env" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["postgres"]["image"])')"
+[[ "$PG_IMAGE" =~ ^postgres:16\.9-bookworm@sha256:[0-9a-f]{64}$ ]]
+if ! docker image inspect "$PG_IMAGE" >/dev/null 2>&1; then
+    python3 -m infrastructure.host.preflight --config "$CONFIG" --mode install
+    docker compose --env-file "$CONFIG" --env-file "$BASE/config/storage-policy.env" pull postgres
+fi
+docker image inspect "$PG_IMAGE" >/dev/null
 # Independent host guard; /run is tmpfs, no persistent telemetry log.
 for name in polygraph-storage-guard.service polygraph-storage-guard.timer polygraph-storage-watch.service polygraph-backup.service polygraph-backup.timer polygraph-updater.service polygraph-updater.timer; do
     target="/etc/systemd/system/$name"
@@ -103,7 +112,7 @@ ExecStartPre=/usr/bin/test ! -e $BASE/config/restore-in-progress
 ExecStartPre=/usr/bin/test ! -e $BASE/config/update-in-progress
 ExecStartPre=/usr/bin/python3 -m infrastructure.host.preflight --config $CONFIG --mode start
 ExecStartPre=/usr/bin/test -r /run/polygraph-host/guard.json
-ExecStart=/usr/bin/docker compose --env-file $CONFIG --env-file $BASE/config/storage-policy.env up -d --no-build --wait --wait-timeout 180
+ExecStart=/usr/bin/docker compose --env-file $CONFIG --env-file $BASE/config/storage-policy.env up -d --no-build --pull never --wait --wait-timeout 180
 ExecStop=/usr/bin/docker compose --env-file $CONFIG stop
 TimeoutStartSec=240
 TimeoutStopSec=90
@@ -120,7 +129,21 @@ if [[ "$RESTORE_PREPARE" == 1 ]]; then
     echo POLYGRAPH_RESTORE_PREPARED
     exit 0
 fi
-systemctl enable --now polygraph.service
+# enable --now may report successful enable despite a failed start.
+systemctl enable polygraph.service
+systemctl start polygraph.service
+systemctl is-active --quiet polygraph.service
+dc(){ docker compose --env-file "$CONFIG" --env-file "$BASE/config/storage-policy.env" "$@"; }
+for name in postgres api worker caddy; do
+    id="$(dc ps -q "$name")"
+    [[ -n "$id" ]]
+    [[ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" == healthy ]]
+done
+migration="$(dc ps -aq migrate)"
+[[ -n "$migration" ]]
+[[ "$(docker inspect -f '{{.State.Status}}:{{.State.ExitCode}}' "$migration")" == exited:0 ]]
 systemctl enable --now polygraph-backup.timer polygraph-updater.timer
-docker compose --env-file "$CONFIG" ps
+systemctl is-active --quiet polygraph-backup.timer
+systemctl is-active --quiet polygraph-updater.timer
+dc ps
 echo "POLYGRAPH_INSTALL_OK"
