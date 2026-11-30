@@ -106,7 +106,7 @@ def run(archive,key,base,root,require,source,requested_domain):
             target="polygraph_verify_"+identity.hex
             restore_db(str(config),work/"database.dump",target,meta["tables"])
             # Retain exact data; initialize only excluded operational mailbox rows.
-            sql(target,"SET ROLE polygraph; INSERT INTO storage_control(singleton) VALUES(true); INSERT INTO backup_control(singleton) VALUES(true)")
+            sql(target,"SET ROLE polygraph; INSERT INTO storage_control(singleton) VALUES(true); INSERT INTO backup_control(singleton) VALUES(true); INSERT INTO update_control(singleton) VALUES(true)")
             if digest_tables(str(config),target)!=meta["tables"]:raise RuntimeError("restored canonical data changed")
             pg(str(config),"dropdb","-U","postgres","polygraph")
             sql("postgres",f"ALTER DATABASE {target} RENAME TO polygraph")
@@ -119,7 +119,7 @@ def run(archive,key,base,root,require,source,requested_domain):
             marker.unlink();sync_dir(marker.parent)
     finally:os.chdir(previous)
     cmd(["systemctl","enable","--now","polygraph.service"],timeout=300)
-    cmd(["systemctl","enable","--now","polygraph-backup.timer"],timeout=60)
+    cmd(["systemctl","enable","--now","polygraph-backup.timer","polygraph-updater.timer"],timeout=60)
     print("CLEAN_RESTORE_OK",round(time.monotonic()-started,3))
 
 def main():

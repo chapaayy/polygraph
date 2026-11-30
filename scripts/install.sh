@@ -68,7 +68,7 @@ if ! docker image inspect "polygraph-api:$SHA" "polygraph-caddy:$SHA" >/dev/null
     docker compose --env-file "$CONFIG" --env-file "$BASE/config/storage-policy.env" build
 fi
 # Independent host guard; /run is tmpfs, no persistent telemetry log.
-for name in polygraph-storage-guard.service polygraph-storage-guard.timer polygraph-storage-watch.service polygraph-backup.service polygraph-backup.timer; do
+for name in polygraph-storage-guard.service polygraph-storage-guard.timer polygraph-storage-watch.service polygraph-backup.service polygraph-backup.timer polygraph-updater.service polygraph-updater.timer; do
     target="/etc/systemd/system/$name"
     template="$RELEASE/infrastructure/systemd/$name"
     temp="$(mktemp /etc/systemd/system/.polygraph-guard.XXXXXX)"
@@ -100,6 +100,7 @@ RemainAfterExit=yes
 WorkingDirectory=$BASE/current
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStartPre=/usr/bin/test ! -e $BASE/config/restore-in-progress
+ExecStartPre=/usr/bin/test ! -e $BASE/config/update-in-progress
 ExecStartPre=/usr/bin/python3 -m infrastructure.host.preflight --config $CONFIG --mode start
 ExecStartPre=/usr/bin/test -r /run/polygraph-host/guard.json
 ExecStart=/usr/bin/docker compose --env-file $CONFIG --env-file $BASE/config/storage-policy.env up -d --no-build --wait --wait-timeout 180
@@ -120,6 +121,6 @@ if [[ "$RESTORE_PREPARE" == 1 ]]; then
     exit 0
 fi
 systemctl enable --now polygraph.service
-systemctl enable --now polygraph-backup.timer
+systemctl enable --now polygraph-backup.timer polygraph-updater.timer
 docker compose --env-file "$CONFIG" ps
 echo "POLYGRAPH_INSTALL_OK"

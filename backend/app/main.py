@@ -17,6 +17,14 @@ COOKIE="__Host-polygraph"
 attempts=deque(maxlen=10)
 attempt_lock=Lock()
 
+@app.middleware("http")
+async def maintenance_barrier(request,call_next):
+    from .storage.maintenance import active
+    from fastapi.responses import JSONResponse
+    if request.method not in ("GET","HEAD","OPTIONS") and request.url.path not in ("/api/login","/api/logout") and active(os.environ["STORAGE_ID"]):
+        return JSONResponse({"detail":"maintenance"},status_code=503,headers={"Retry-After":"30"})
+    return await call_next(request)
+
 class Login(BaseModel):
     username: str|None=Field(default=None,max_length=64)
     password: str=Field(min_length=1,max_length=256)

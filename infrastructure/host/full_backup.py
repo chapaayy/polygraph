@@ -297,8 +297,9 @@ def retire(directory,keep):
         p.rename(tomb);sync_dir(directory)
         (tomb/"bundle.gpg").unlink();(tomb/"manifest.json").unlink();tomb.rmdir();sync_dir(directory)
 
-def run(config,action,uid=None,keep=3,kind="scheduled",operation_id=None):
+def run(config,action,uid=None,keep=3,kind="scheduled",operation_id=None,updater=False):
     c=read_config(config);root=c["STORAGE_ROOT"];pol=read_policy(c)[1]
+    if (Path(c["CONFIG_ROOT"])/"update-in-progress").exists() and not updater:raise RuntimeError("update maintenance active")
     with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(exclusive=True,blocking=False) as fd:
         validate_tree(fd,root)
         directory=folder(c,kind);secure_dir(directory,0o755);os.chmod(directory,0o755)
@@ -363,6 +364,7 @@ def run(config,action,uid=None,keep=3,kind="scheduled",operation_id=None):
             os.chmod(publication/"bundle.gpg",0o444);os.chmod(publication/"manifest.json",0o444)
             sync_dir(publication);publication.rename(directory/str(identity));sync_dir(directory)
             if kind=="scheduled":retire(directory,keep)
+            elif updater:retire(directory,1)
             return result
         finally:
             if pending.exists():recover(config,directory)

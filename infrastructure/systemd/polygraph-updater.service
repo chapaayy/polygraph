@@ -1,0 +1,14 @@
+[Unit]
+Description=Polygraph independent trusted release updater
+After=docker.service polygraph-storage-guard.service
+Wants=polygraph-storage-guard.service
+[Service]
+Type=oneshot
+WorkingDirectory=@BASE@/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m infrastructure.host.updater --config @CONFIG@ tick
+TimeoutStartSec=2400
+MemoryMax=256M
+TasksMax=64
+UMask=0077
+LimitCORE=0

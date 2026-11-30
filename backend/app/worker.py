@@ -24,7 +24,8 @@ def main():
                 startup=False
                 next_cleanup=time.monotonic()+300
                 if result["errors"]: print("cleanup: errors",result["errors"],flush=True)
-            worked=jobs.tick()
+            from .storage.maintenance import active
+            worked=False if active(manager.paths.identity) else jobs.tick()
             # tmpfs health state, bounded and atomic; no business or secret data.
             with open("/run/polygraph/worker-health.new","w") as f:
                 f.write(str(time.monotonic()))
