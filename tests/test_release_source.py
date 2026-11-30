@@ -13,6 +13,7 @@ RELEASE={"draft":False,"prerelease":False,"tag_name":TAG,
          "target_commitish":TARGET,"published_at":"2026-11-30T12:00:00Z"}
 CI_PATH="/actions/workflows/ci.yml/runs?head_sha="+TARGET+"&status=success&per_page=5"
 TAG_PATH="/git/ref/tags/"+TAG
+GATE_PATH="/actions/workflows/production-release.yml/runs?head_sha="+TARGET+"&branch=main&per_page=10"
 
 def responses():
     return {
@@ -21,6 +22,7 @@ def responses():
         "/commits/main":{"sha":MAIN},
         "/compare/"+TARGET+"..."+MAIN:{"status":"ahead","merge_base_commit":{"sha":TARGET}},
         "/compare/"+OLD+"..."+TARGET:{"status":"ahead","merge_base_commit":{"sha":OLD}},
+        GATE_PATH:{"workflow_runs":[{"head_sha":TARGET,"head_branch":"main","event":"workflow_dispatch","status":"completed","conclusion":"success"}]},
         CI_PATH:{"workflow_runs":[{"head_sha":TARGET,"head_branch":"main",
                                   "status":"completed","conclusion":"success"}]},
     }
@@ -83,6 +85,17 @@ class ReleaseSelectionTests(unittest.TestCase):
         self.assertEqual(self.call(api)["reason"],"installed_ahead")
         self.assertFalse(self.call(api)["update"])
         api["/compare/"+OLD+"..."+TARGET]={"status":"diverged","merge_base_commit":{"sha":"e"*40}}
+        with self.assertRaises(RuntimeError):self.call(api)
+
+    def test_fast_ci_alone_never_approves_release(self):
+        for changed in ({"head_sha":MAIN},{"head_branch":"other"},
+                        {"conclusion":"failure"},{"status":"in_progress"},{"event":"push"}):
+            with self.subTest(changed=changed):
+                api=responses()
+                api[GATE_PATH]["workflow_runs"][0].update(changed)
+                with self.assertRaises(RuntimeError):self.call(api)
+        api=responses()
+        api[GATE_PATH]["workflow_runs"]=[]
         with self.assertRaises(RuntimeError):self.call(api)
 
     def test_current_approved_release(self):

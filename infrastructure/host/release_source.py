@@ -56,6 +56,17 @@ def require_fast_ci(target):
         raise RuntimeError("approved commit has no successful Fast CI on main")
 
 
+def require_production_acceptance(target):
+    # A release alone is not proof of acceptance. This workflow checks all
+    # mandatory same-SHA jobs and the combined final acceptance before publish.
+    result=github("/actions/workflows/production-release.yml/runs?head_sha="+target+"&branch=main&per_page=10")
+    runs=result.get("workflow_runs",[])
+    if not runs or not any(run.get("head_sha")==target and run.get("head_branch")=="main"
+                           and run.get("event")=="workflow_dispatch"
+                           and run.get("status")=="completed" and run.get("conclusion")=="success"
+                           for run in runs):
+        raise RuntimeError("release lacks successful production acceptance")
+
 def available(current):
     current=sha(current)
     try:
@@ -73,6 +84,7 @@ def available(current):
         if compare.get("status")!="ahead" or compare.get("merge_base_commit",{}).get("sha")!=target:
             raise RuntimeError("approved release is not on main")
     require_fast_ci(target)
+    require_production_acceptance(target)
     result={"sha":target,"checked_at":time.time(),"published_at":release["published_at"],
             "update":target!=current}
     if target!=current:

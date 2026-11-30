@@ -1,0 +1,60 @@
+name: Resolve production dependency locks
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/dependency-lock.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Resolve public npm dependency graph and verify lock
+        working-directory: frontend
+        run: |
+          npm pkg set devDependencies.playwright=1.52.0
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund
+          node - <<'JS'
+          const fs=require('fs')
+          const lock=JSON.stringify(JSON.parse(fs.readFileSync('package-lock.json','utf8')))
+          if(lock.length>262144)throw Error('lock bound')
+          for(let offset=0;offset<lock.length;offset+=2048)
+            console.log('PUBLIC_NPM_LOCK '+lock.slice(offset,offset+2048))
+          console.log('PUBLIC_NPM_LOCK_END '+lock.length)
+          JS
+      - name: Resolve verified PostgreSQL image digest
+        run: |
+          set -euo pipefail
+          digest="$(docker buildx imagetools inspect postgres:16.9-bookworm | awk '/^Digest:/{print $2; exit}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "PUBLIC_POSTGRES_DIGEST $digest"
+      - name: Verify tested build image digests
+        run: |
+          docker buildx imagetools inspect python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 >/dev/null
+          docker buildx imagetools inspect node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb >/dev/null
+          docker buildx imagetools inspect caddy:2.10.0-alpine@sha256:ae4458638da8e1a91aafffb231c5f8778e964bca650c8a8cb23a7e8ac557aa3c >/dev/null
+          echo PUBLIC_BUILD_DIGESTS_VERIFIED
+      - name: Resolve exact Python wheel hashes in tested base
+        run: |
+          docker run --rm python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 python -c '
+          import json,urllib.request,re
+          versions="Mako==1.4.3 MarkupSafe==3.0.4 SQLAlchemy==2.0.41 alembic==1.16.1 annotated-types==0.8.0 anyio==4.16.0 click==8.5.1 fastapi==0.115.12 greenlet==3.5.6 h11==0.16.0 idna==3.20 psycopg==3.2.9 psycopg-binary==3.2.9 pydantic==2.14.4 pydantic-core==2.50.5 starlette==0.46.2 typing-extensions==4.16.0 typing-inspection==0.4.5 uvicorn==0.34.3".split()
+          for spec in versions:
+              name,version=spec.split("==")
+              with urllib.request.urlopen("https://pypi.org/pypi/"+name+"/"+version+"/json",timeout=15) as response:
+                  data=json.load(response)
+              hashes=sorted({x["digests"]["sha256"] for x in data["urls"] if x["filename"].endswith(".whl") and not x["yanked"]})
+              assert hashes and all(re.fullmatch("[a-f0-9]{64}",h) for h in hashes)
+              print("PUBLIC_PY_LOCK "+spec+" "+" ".join("--hash=sha256:"+h for h in hashes),flush=True)
+          print("PUBLIC_PY_LOCK_END "+str(len(versions)),flush=True)
+          '
