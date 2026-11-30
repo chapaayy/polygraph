@@ -31,7 +31,9 @@ jobs:
           truncate -s 20G "$RUNNER_TEMP/polygraph-final/storage.img"
           mkfs.ext4 -F "$RUNNER_TEMP/polygraph-final/storage.img"
           sudo mkdir -p /mnt/polygraph-final
-          sudo mount -o loop "$RUNNER_TEMP/polygraph-final/storage.img" /mnt/polygraph-final
+          sudo systemd-mount --type=ext4 "$RUNNER_TEMP/polygraph-final/storage.img" /mnt/polygraph-final
+          mountpoint -q /mnt/polygraph-final
+          sudo systemctl is-active --quiet "$(systemd-escape --path --suffix=mount /mnt/polygraph-final)"
       - name: Install exact candidate on separate filesystem
         run: sudo env DOMAIN=localhost STORAGE_ROOT=/mnt/polygraph-final REQUIRE_MOUNT=1 bash scripts/install.sh
       - name: Prepare locked Chromium
@@ -67,9 +69,16 @@ jobs:
           sudo systemctl stop polygraph-backup.service polygraph-updater.service polygraph-storage-guard.service
           sudo systemctl stop polygraph.service
           sudo env PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 python3 tests/integration/final-physical-audit.py
+      - name: Bounded dependency diagnostics
+        if: failure()
+        run: |
+          mountpoint /mnt/polygraph-final || true
+          sudo systemctl show polygraph.service docker.service polygraph-storage-guard.service "$(systemd-escape --path --suffix=mount /mnt/polygraph-final)" -p Id -p ActiveState -p SubState -p Result -p Requires -p After || true
+          sudo systemctl list-jobs --no-pager || true
+          sudo docker ps -a --filter label=com.docker.compose.project=polygraph --format '{{.Names}} {{.Status}}' || true
       - name: Stop test services and unmount
         if: always()
         run: |
           sudo systemctl stop polygraph-backup.timer polygraph-updater.timer polygraph-storage-guard.timer polygraph-storage-watch.service polygraph.service || true
-          if mountpoint -q /mnt/polygraph-final; then sudo umount /mnt/polygraph-final; fi
+          if mountpoint -q /mnt/polygraph-final; then sudo systemd-umount /mnt/polygraph-final; fi
           rm -rf "$RUNNER_TEMP/polygraph-final"
