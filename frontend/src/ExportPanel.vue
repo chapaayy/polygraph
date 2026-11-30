@@ -40,7 +40,7 @@ async function init(){
 }
 function usePreset(p:Preset){
   cfg.value=clone(p.config)
-  cfg.value.filters={presence:'all',plan:'all',deadline:'all',...cfg.value.filters}
+  cfg.value.filters={presence:'all',plan:'all',deadline:'all',category:'all',...cfg.value.filters}
   presetId.value=p.builtin?'':p.id;presetRevision.value=p.revision||0;presetName.value=p.builtin?'':p.name;shared.value=p.shared||false
   void showPreview()
 }
@@ -98,6 +98,7 @@ onUnmounted(()=>request?.abort())
         <div class="fields">
           <label>Единица строки<select v-model="cfg.unit" aria-label="Единица строки"><option value="order">Заявка</option><option value="product">Продукция</option><option value="observation">Операция / наблюдение</option></select></label>
           <label>Присутствие<select v-model="cfg.filters.presence" aria-label="Присутствие"><option value="all">Все</option><option value="present">В выгрузке</option><option value="absent">Нет в полной выгрузке</option></select></label>
+          <label>Состояние текущего вида<select v-model="cfg.filters.category"><option value="all">Все</option><option value="new">Новые</option><option value="completed">Выполнено</option><option value="incomplete">Невыполнено</option><option value="unknown">Неизвестно</option></select></label>
           <label>Ручной план<select v-model="cfg.filters.plan" aria-label="Ручной план"><option v-for="d in days" :key="d[0]" :value="d[0]">{{d[1]}}</option><option value="note">Пометка</option></select></label>
           <label>Срок 1С<select v-model="cfg.filters.deadline" aria-label="Срок 1С"><option v-for="d in days" :key="d[0]" :value="d[0]">{{d[1]}}</option></select></label>
         </div>

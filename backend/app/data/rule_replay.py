@@ -6,6 +6,7 @@ positions after partial imports. Never alter identities or activate a rule
 during preview. Only known implemented adapter versions are executable.
 """
 from collections import Counter,defaultdict
+from datetime import timedelta
 from hashlib import sha256
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -131,13 +132,27 @@ class RuleReplay:
             for row in states:
                 a=classify(row["manual_status"],before);b=classify(row["manual_status"],target)
                 if a!=b:effects[a+" → "+b]+=1
+            new_events=conn.execute("""SELECT e.product_id,ep.snapshot_id,
+                    (ei.source_at AT TIME ZONE 'Europe/Samara')::date AS source_day
+                    FROM change_events e JOIN projection_versions ep ON ep.id=e.projection_id
+                    JOIN source_snapshots es ON es.id=ep.snapshot_id JOIN imports ei ON ei.id=es.import_id
+                    WHERE ep.scope_id=%s AND e.kind='first_seen' LIMIT 10001""",(scope,)).fetchall()
+            if len(new_events)>MAX_PREVIEW_ROWS:raise ReplayLimit("newness_history_limit")
+            anchor=current["source_at"].astimezone(ZoneInfo("Europe/Samara")).date()
+            def new_ids(config):
+                days=config["new_days"]
+                return {e["product_id"] for e in new_events if
+                    (e["snapshot_id"]==current["snapshot_id"] if days==0 else
+                     e["source_day"] is not None and anchor-timedelta(days=days-1)<=e["source_day"]<=anchor)}
+            was,will=new_ids(before),new_ids(target)
+            newness={"before":len(was),"after":len(will),"added":len(will-was),"removed":len(was-will)}
             token=sha256(canonical({"before":str(before_id),"target":str(settings_id),"config":target,"scope":str(scope),"revision":current["revision"],"snapshot":str(current["snapshot_id"]),
                  "adapter":adapter,"rule":rule_for(settings_id),"reports":reports,"states":state_token})).hexdigest()
             blocked=bool(errors or any(totals[k] for k in ("identity_changed","added","removed","merge","split")))
             return {"scope":str(scope),"revision":current["revision"],"snapshot":str(current["snapshot_id"]),
                     "adapter":adapter,"token":token,"counts":dict(totals),"errors":errors,"projections":reports,
                     "blocked":blocked,"local_positions":len(states),"read_only":True,"settings_id":str(settings_id) if settings_id else None,
-                    "active_settings":str(before_id) if before_id else None,"status_changes":dict(effects),"before":before,"after":target},builds,current
+                    "active_settings":str(before_id) if before_id else None,"status_changes":dict(effects),"newness":newness,"before":before,"after":target},builds,current
 
 
     def apply(self,scope,adapter,settings_id,token,actor):

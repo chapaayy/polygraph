@@ -8,7 +8,7 @@ type Inventory={current:(Rule&{revision:number,snapshot_id:string,projection_id:
   versions:(Rule&{id:string,projections:number,latest:string})[],available_adapters:{id:string,rule:Rule,status_policy:string}[],saved:Saved[],active_settings:string|null,history:{id:string,before_id:string|null,after_id:string|null,actor:string,created_at:string,revision:number}[],default:Config}
 type Conflict={code:string,sheet?:number,row?:number,projection?:string}
 type Preview={revision:number,snapshot:string,adapter:string,token:string,blocked:boolean,counts:Record<string,number>,errors:Conflict[],
-  projections:{projection:string,snapshot:string,counts:Record<string,number>,details:Conflict[]}[],local_positions:number,read_only:boolean,settings_id:string|null,active_settings:string|null,status_changes:Record<string,number>,before:Config,after:Config}
+  projections:{projection:string,snapshot:string,counts:Record<string,number>,details:Conflict[]}[],local_positions:number,read_only:boolean,settings_id:string|null,active_settings:string|null,status_changes:Record<string,number>,newness:{before:number,after:number,added:number,removed:number},before:Config,after:Config}
 const scopes=ref<Scope[]>([]),scope=ref(''),inventory=ref<Inventory|null>(null),adapter=ref(''),preview=ref<Preview|null>(null),busy=ref(false),error=ref('')
 const target=ref(''),name=ref(''),days=ref(0),completed=ref(''),incomplete=ref(''),notice=ref('')
 let abort:AbortController|null=null
@@ -85,7 +85,7 @@ onUnmounted(()=>abort?.abort())
       <div class="toolbar"><select v-model="adapter" aria-label="Версия адаптера" :disabled="busy" @change="preview=null"><option v-for="a in inventory.available_adapters" :key="a.id" :value="a.id">{{a.id}} · {{a.status_policy}}</option></select><button class="primary" :disabled="busy||!adapter" @click="dryRun">Проверить без применения</button></div>
       <p class="muted">Проверяются также прежние снимки, которые продолжают использоваться после частичной выгрузки. Для возврата выберите предыдущую версию и выполните новый предпросмотр. Исходные данные и ручные изменения сохраняются.</p>
       <div v-if="preview" class="result"><p role="status"><strong>{{preview.blocked?'Обнаружены блокирующие конфликты':'Проверка завершена, конфликтов идентичности нет'}}</strong></p><p>Ревизия {{preview.revision}} · {{preview.projections.length}} проекций · {{preview.local_positions}} позиций. Данные не изменены.</p>
-        <p>Период новизны: {{preview.before.new_days}} → {{preview.after.new_days}} дней.</p>
+        <p>Период новизны: {{preview.before.new_days}} → {{preview.after.new_days}} дней. Новые позиции: {{preview.newness.before}} → {{preview.newness.after}} (+{{preview.newness.added}}, −{{preview.newness.removed}}).</p>
         <dl v-if="Object.keys(preview.status_changes).length"><template v-for="(n,k) in preview.status_changes" :key="k"><dt>{{k}}</dt><dd>{{n}}</dd></template></dl>
         <button class="primary" :disabled="busy||preview.blocked" @click="applyVersion">Применить проверенную версию</button>
         <dl><template v-for="(n,k) in preview.counts" :key="k"><dt>{{labels[String(k)]||k}}</dt><dd>{{n}}</dd></template></dl>

@@ -14,10 +14,11 @@ type EventItem={id:string,kind:string,before_value:{projection?:string,fields?:s
 type History={events:EventItem[],local:{revision:number,actor:string,state:Record<string,unknown>,changed_at:string}[],comments:{id:string,actor:string,body:string,created_at:string}[]}
 const scope=ref(''),scopes=ref<Scope[]>([]), rows=ref<Row[]>([]), columns=ref<Column[]>([]), total=ref(0),offset=ref(0),limit=ref(30)
 const search=ref(''),presence=ref('present'),plan=ref('all'),deadline=ref('all'),manager=ref(''),client=ref(''),operation=ref(''),status=ref('')
+const category=ref('all')
 const sort=ref('plan'),direction=ref('asc'),group=ref('none'),revision=ref(0),saved=ref<Preferences['settings']>(null)
 const exportOpen=ref(false)
 const exportMode=ref<'view'|'selected'|'custom'>('view')
-const exportFilters=computed(()=>({search:search.value,presence:presence.value,plan:plan.value,deadline:deadline.value,manager:manager.value,client:client.value,operation:operation.value,status:status.value,sort:sort.value,direction:direction.value,group:group.value}))
+const exportFilters=computed(()=>({search:search.value,presence:presence.value,plan:plan.value,deadline:deadline.value,manager:manager.value,client:client.value,operation:operation.value,status:status.value,category:category.value,sort:sort.value,direction:direction.value,group:group.value}))
 function openExport(mode:'view'|'selected'|'custom'){exportMode.value=mode;exportOpen.value=true}
 const initializing=ref(true)
 const current=ref<Result['current']>(null),loading=ref(false),error=ref(''),notice=ref(''),settingsOpen=ref(false)
@@ -51,7 +52,7 @@ async function load(reset=false){
   if(!scope.value){rows.value=[];total.value=0;current.value=null;return}
   const seq=++requestGeneration;loading.value=true;error.value=''
   try{
-    const q=new URLSearchParams({scope:scope.value,search:search.value,presence:presence.value,plan:plan.value,deadline:deadline.value,manager:manager.value,client:client.value,operation:operation.value,status:status.value,sort:sort.value,direction:direction.value,group:group.value,limit:String(limit.value),offset:String(offset.value)})
+    const q=new URLSearchParams({scope:scope.value,search:search.value,presence:presence.value,plan:plan.value,deadline:deadline.value,manager:manager.value,client:client.value,operation:operation.value,status:status.value,category:category.value,sort:sort.value,direction:direction.value,group:group.value,limit:String(limit.value),offset:String(offset.value)})
     const r=await api<Result>('/production?'+q)
     if(seq!==requestGeneration)return
     rows.value=r.rows;total.value=r.total;current.value=r.current;mergeColumns(r.columns)
@@ -133,6 +134,7 @@ onMounted(init)
       <label>Присутствие<select v-model="presence" aria-label="Присутствие" @change="load(true)"><option value="present">В выгрузке</option><option value="absent">Нет в полной</option><option value="all">Все</option></select></label>
       <label>Ручной план<select v-model="plan" aria-label="Фильтр ручного плана" @change="load(true)"><option v-for="d in dateOptions" :key="d[0]" :value="d[0]">{{d[1]}}</option><option value="note">Пометка / месяц</option></select></label>
       <label>Срок 1С<select v-model="deadline" aria-label="Фильтр срока 1С" @change="load(true)"><option v-for="d in dateOptions" :key="d[0]" :value="d[0]">{{d[1]}}</option></select></label>
+      <label>Состояние<select v-model="category" aria-label="Состояние выполнения" @change="load(true)"><option value="all">Все</option><option value="new">Новые</option><option value="completed">Выполнено</option><option value="incomplete">Невыполнено</option><option value="unknown">Неизвестно</option></select></label>
       <label>Группировка<select v-model="group" aria-label="Группировка" @change="load(true)"><option v-for="g in groupOptions" :key="g[0]" :value="g[0]">{{g[1]}}</option></select></label>
       <button type="button" @click="settingsOpen=!settingsOpen">Колонки и вид</button>
       <button v-if="props.canExport" type="button" :disabled="!scope||initializing" @click="openExport('view')">Экспорт Excel</button>

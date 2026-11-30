@@ -84,7 +84,7 @@ class ProductionStore:
 
     def query(self,scope,*,search="",presence="present",plan="all",deadline="all",manager="",client="",
               operation="",status="",sort="plan",direction="asc",group="none",limit=30,offset=0,
-              categories=(),selected=None,new_from=None,new_to=None,plan_from=None,plan_to=None,deadline_from=None,deadline_to=None,
+              categories=(),category="all",selected=None,new_from=None,new_to=None,plan_from=None,plan_to=None,deadline_from=None,deadline_to=None,
               connection=None,samples=True,reference_date=None):
         scope=uuid(scope)
         if presence not in ("all","present","absent") or plan not in ("all","today","tomorrow","overdue","none","note") or deadline not in ("all","today","tomorrow","overdue","none"):
@@ -139,6 +139,10 @@ class ProductionStore:
         conditions=[f"production_date({value_expr('deadline')}) {op} %({key})s" for key,op in
                     (("deadline_from",">="),("deadline_to","<=")) if args[key]]
         if conditions:clauses.append("EXISTS ("+observations("1","AND "+" AND ".join(conditions))+")")
+        if category!='all':
+            if category not in CATEGORIES:raise ValueError('category')
+            extra='EXISTS ('+observations('1',f"AND production_date({value_expr('deadline')}) < %(today)s")+')'
+            clauses.append(category_sql(category,extra))
         if categories:
             overdue="EXISTS ("+observations("1",f"AND production_date({value_expr('deadline')}) < %(today)s")+")"
             clauses.append("("+" OR ".join("("+category_sql(k,overdue)+")" for k in categories)+")")
