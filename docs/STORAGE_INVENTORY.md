@@ -20,3 +20,7 @@
 | Python cache/home/TMPDIR, frontend build, CI artifacts | controlled tmpfs/scratch or build-only; no production data | bounded, no live source XLSX | runtime event scan, context audit |
 
 PG writes include raw, projection, local, audit, jobs, registry, metrics, sessions, staging (separate and excluded from logical backup). Admission reserves remaining growth, not already written bytes. Measure all affected mounts separately, physical allocated blocks and logical independently; hardlinks once, sparse, open deleted, reserved blocks, shared/unattributed; stale and unknown explicit. No arbitrary cleanup. Exact runtime paths, measured maxima and tests to be recorded as implementation proceeds.
+
+## Начальные измерители этапа 1
+
+backend/app/storage/host.py не создаёт production файлов: читает /proc/self/fdinfo, /proc/self/mountinfo и statvfs/stat, удерживает ограниченное число дескрипторов и bounded inode set. Python bytecode в production должен быть отключён или направлен в учтённую область. Тесты создают ограниченные временные файлы и удаляют их через TemporaryDirectory. Полноценный Storage Manager/guard, registry, atomic reservations, reconcile и runtime аудит ещё не реализованы. Не использовать отдельно арифметику admission как разрешение записи.
