@@ -94,7 +94,7 @@ class RuleReplay:
                 FROM scope_product_state st LEFT JOIN product_local_state l ON l.product_id=st.product_id
                 WHERE st.scope_id=%s ORDER BY st.product_id LIMIT 10001""",(scope,)).fetchall()
             if len(states)>MAX_PREVIEW_ROWS:raise ReplayLimit("scope_size_limit")
-            reports=[];builds=[];totals=Counter();errors=[];payload=0;nrows=0
+            reports=[];builds=[];totals=Counter();errors=[];payload=0;nrows=0;mapping_bytes=0
             for ref in sorted(str(r["id"]) for r in refs):
                 if monotonic()>deadline:raise ReplayLimit("replay_deadline")
                 h=conn.execute("""SELECT p.id,p.snapshot_id,p.composition_id,s.schema_id,ss.layout,i.source_at,i.file_digest,
@@ -121,6 +121,8 @@ class RuleReplay:
                 counts,details=compare_mappings(old,normal["mappings"])
                 totals.update(counts)
                 errors.extend({"projection":ref,**e} for e in normal["errors"][:max(0,MAX_DETAILS-len(errors))])
+                mapping_bytes+=len(canonical(normal["mappings"]))
+                if mapping_bytes>MAX_PAYLOAD:raise ReplayLimit("replay_mapping_limit")
                 builds.append((ref,h["snapshot_id"],normal["mappings"]))
                 reports.append({"projection":ref,"snapshot":str(h["snapshot_id"]),"counts":counts,
                                 "details":details,"mapping_digest":sha256(canonical(normal["mappings"])).hexdigest()})

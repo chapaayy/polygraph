@@ -744,3 +744,71 @@ class RealSync(unittest.TestCase):
         wb=load_workbook(io.BytesIO(render(report)))
         try:self.assertEqual((wb.active["A2"].value,wb.active["B2"].value),("0000123","без заголовка"))
         finally:wb.close()
+
+
+    def test_rule_settings_apply_revert_import_and_stale(self):
+        from backend.app.data.rule_settings import save,DEFAULT
+        from backend.app.data.rule_replay import RuleReplay,ADAPTER
+        from backend.app.data.production import ProductionStore
+        from backend.app.data.export import ExportStore,original
+        self.first()
+        p=self.current_product("000900001")
+        pid=p["product_id"]
+        local=LocalStore(self.manager)
+        local.set_state(pid,expected_revision=1,actor="employee",plan_kind="note",plan_note="keep",manual_status="confirmed synthetic")
+        local.comment(pid,"employee","keep before")
+        meta=self.meta(1,"partial");parsed=self.parsed(self.values[1:2])
+        self.apply(parsed,self.preview(parsed,meta),meta)
+        scope_before=self.query("SELECT * FROM scope_current WHERE scope_id=%s",(self.scope,))[0]
+        raw_before=self.query("SELECT id,composition_id FROM source_snapshots ORDER BY id")
+        events=self.event_count()
+        versions=save(self.manager,self.scope,"test policy",{**DEFAULT,"new_days":3,"completed_statuses":["confirmed synthetic"]},"admin")
+        uid=versions["id"]
+        self.assertEqual(save(self.manager,self.scope,"duplicate",{**DEFAULT,"new_days":3,"completed_statuses":["confirmed synthetic"]},"admin")["id"],uid)
+        replay=RuleReplay(self.manager)
+        first=replay.preview(self.scope,ADAPTER,uid)
+        self.assertFalse(first["blocked"])
+        self.assertEqual(first["status_changes"],{"unknown → completed":1})
+        local.set_state(pid,expected_revision=2,actor="employee",plan_kind="cleared",manual_status="confirmed synthetic")
+        with self.assertRaises(RevisionConflict):replay.apply(self.scope,ADAPTER,uid,first["token"],"admin")
+        preview=replay.preview(self.scope,ADAPTER,uid)
+        self.assertEqual(replay.apply(self.scope,ADAPTER,uid,preview["token"],"admin")["revision"],3)
+        self.assertEqual(self.event_count(),events)
+        self.assertEqual(self.query("SELECT id,composition_id FROM source_snapshots ORDER BY id"),raw_before)
+        after=self.query("SELECT * FROM scope_current WHERE scope_id=%s",(self.scope,))[0]
+        self.assertEqual(after["snapshot_id"],scope_before["snapshot_id"])
+        self.assertEqual(after["source_at"],scope_before["source_at"])
+        self.assertNotEqual(after["projection_id"],scope_before["projection_id"])
+        q=ProductionStore(self.manager).query(self.scope,categories=["completed"],presence="all")
+        self.assertEqual([x["product_id"] for x in q["rows"]],[pid])
+        config=original();config["unit"]="product";config["categories"]=["completed"]
+        self.assertEqual(ExportStore(self.manager).collect(self.scope,config)["product_ids"],[str(pid)])
+        self.assertEqual(ProductionStore(self.manager).query(self.scope,categories=["new"],presence="all")["total"],32)
+        # Import preview from before activation must not be accepted.
+        meta2=self.meta(2,"partial");parsed2=self.parsed(self.values[2:3])
+        pending=self.preview(parsed2,meta2)
+        back=replay.preview(self.scope,ADAPTER,None)
+        self.assertEqual(back["status_changes"],{"completed → unknown":1})
+        local.comment(pid,"employee","keep after")
+        # A local state revision invalidates even a rollback preview.
+        local.set_state(pid,expected_revision=3,actor="employee",plan_kind="note",plan_note="after",manual_status="confirmed synthetic")
+        with self.assertRaises(RevisionConflict):replay.apply(self.scope,ADAPTER,None,back["token"],"admin")
+        back=replay.preview(self.scope,ADAPTER,None)
+        replay.apply(self.scope,ADAPTER,None,back["token"],"admin")
+        from backend.app.data.sync import StalePreview
+        with self.assertRaises(StalePreview):self.apply(parsed2,pending,meta2)
+        self.assertEqual(self.query("SELECT plan_note FROM product_local_state WHERE product_id=%s",(pid,))[0]["plan_note"],"after")
+        self.assertEqual({r["body"] for r in self.query("SELECT body FROM product_comments WHERE product_id=%s",(pid,))},{"keep before","keep after"})
+        count=self.query("SELECT count(*) n FROM projection_versions WHERE scope_id=%s",(self.scope,))[0]["n"]
+        replay.apply(self.scope,ADAPTER,uid,replay.preview(self.scope,ADAPTER,uid)["token"],"admin")
+        self.assertEqual(self.query("SELECT count(*) n FROM projection_versions WHERE scope_id=%s",(self.scope,))[0]["n"],count)
+        self.apply(parsed2,self.preview(parsed2,meta2),meta2)
+        info=replay.inventory(self.scope)
+        self.assertEqual(info["current"]["status_version"],"settings-"+str(uid))
+        self.assertEqual(len(info["history"]),3)
+        latest=info["current"]["snapshot_id"]
+        replay.apply(self.scope,ADAPTER,None,replay.preview(self.scope,ADAPTER,None)["token"],"admin")
+        self.assertEqual(replay.inventory(self.scope)["current"]["snapshot_id"],latest)
+        self.assertEqual(self.query("SELECT plan_note FROM product_local_state WHERE product_id=%s",(pid,))[0]["plan_note"],"after")
+        with self.assertRaises(ValueError):save(self.manager,self.scope,"invalid",{**DEFAULT,"completed_statuses":["x"],"incomplete_statuses":["x"]},"admin")
+        print("RULES_ATOMIC_REPLAY_REVERT_LOCAL_AND_IMPORT_OK")
