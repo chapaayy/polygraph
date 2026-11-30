@@ -109,6 +109,25 @@ def project_audit(c):
         validate_tree(fd,root)
         return audit_roots(roots)
 
+def current_pg_temp(pgroot):
+    base=pgroot/"base";fd=_open_root(str(base));os.close(fd)
+    if list((pgroot/"pg_tblspc").iterdir()):
+        # External tablespaces require an explicit accounting contract.
+        raise RuntimeError("external postgres tablespaces")
+    p=base/"pgsql_tmp"
+    try:return asdict(measure_tree(str(p),max_entries=10000))
+    except FileNotFoundError:
+        # Verified base exists; absent temp directory is an observed zero,
+        # not a failed SQL or unavailable measurement.
+        return {"allocated":0,"logical":0,"consistency":"directory_absent"}
+
+def journal_details():
+    result={}
+    for path,key in (("/var/log/journal","persistent"),("/run/log/journal","runtime")):
+        try:result[key]=entry(lambda p=path:asdict(measure_tree(p,max_entries=4096)))
+        except Exception:result[key]={"status":"unavailable"}
+    return result
+
 def docker_layers():
     # Content IDs give shared-layer relationships, not exclusive disk bytes.
     ids=command(["docker","image","ls","-aq","--no-trunc"]).splitlines()
@@ -182,15 +201,22 @@ def collect():
         policy_id,policy=read_policy(c)
         if request.get("policy_id") and request["policy_id"]!=policy_id:
             try:
+                if request.get("policy_expected_id")!=policy_id:raise RuntimeError("policy compare-and-swap conflict")
                 desired=validate_policy(request["policy_config"])
                 with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(exclusive=True,blocking=False) as fd:
                     validate_tree(fd,root)
                     # No managed writer can start on the old policy after this point.
+                    # Re-read mailbox after acquiring root lock: API policy
+                    # changes also hold this lock, so the request cannot be superseded.
+                    latest=control(args.config)
+                    if latest.get("policy_id")!=request["policy_id"] or latest.get("policy_expected_id")!=policy_id:
+                        raise RuntimeError("policy request superseded")
                     publish({**current,"allowed":False,"policy_state":"applying"})
                     write_policy(c,request["policy_id"],desired)
                 policy_id,policy=read_policy(c)
             except Exception as exc:
                 current["policy_error"]=type(exc).__name__
+                current["policy_request_id"]=request["policy_id"]
         current["policy_id"]=policy_id;current["policy"]=policy
         current["filesystems"]=resources(c,policy)
         current["allowed"]=all(fs["allowed"] for fs in current["filesystems"].values())
@@ -222,6 +248,8 @@ def collect():
             "pgdata":entry(lambda:asdict(measure_tree(str(pgroot)))),
             "wal":entry(lambda:asdict(measure_tree(str(pgroot/"pg_wal")))),
             "postgres_sql":entry(lambda:pg_diagnostics(args.config)),
+            "postgres_temp":entry(lambda:current_pg_temp(pgroot)),
+            "journald":entry(journal_details),
             "caddy":entry(lambda:asdict(measure_tree(str(Path(root)/CATEGORIES["caddy"].path)))),
             "docker_logs":entry(docker_logs),
             "docker_layers":"shared/unattributed; filesystem capacity includes actual usage",
@@ -234,7 +262,7 @@ def collect():
         current["details_monotonic"]=time.monotonic()
         if observed.get("run") and current["details"]["project_audit"]["status"]=="measured" and not current["details"]["project_audit"]["value"]["errors"]:
             current["watch_reconciled"]={k:observed[k] for k in ("run","generation","overflow_count")}
-        if forced:current["refresh_state"]="complete" if current["details"]["project_audit"]["status"]=="measured" and not current["details"]["project_audit"]["value"]["errors"] else "error"
+        if forced:current["refresh_state"]="complete" if current["details"]["project_audit"]["status"]=="measured" and not current["details"]["project_audit"]["value"]["errors"] and not current["details"]["project_audit"]["value"]["excluded_mounts"] else "error"
         publish(current)
     try:current["history_status"]=history_update(c,current,OUT)
     except Exception as exc:current["history_status"]="unavailable";current["history_error"]=type(exc).__name__

@@ -8,6 +8,7 @@ from .storage.admin import live,request_refresh,request_policy,cleanup_preview,c
 class Policy(BaseModel):
     expected:UUID
     config:dict[str,Any]
+    replace_pending:UUID|None=None
 class Cleanup(BaseModel):
     category:str=Field(max_length=32)
     token:str=Field(min_length=64,max_length=64)
@@ -28,7 +29,7 @@ def router(admin,same_origin,storage):
     @api.post("/policy",status_code=202)
     def policy(body:Policy,request:Request):
         user=admin(request);same_origin(request)
-        with errors():return request_policy(storage(),body.config,user["actor"],body.expected)
+        with errors():return request_policy(storage(),body.config,user["actor"],body.expected,body.replace_pending)
     @api.get("/cleanup")
     def preview(category:str,request:Request):
         admin(request)

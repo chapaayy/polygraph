@@ -11,7 +11,7 @@ import json,os,time
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from .catalog import MANAGED,CATEGORIES
+from .catalog import MANAGED,CATEGORIES,MIB
 from .manager import Object
 from .host import filesystem
 from .guard import snapshot
@@ -57,24 +57,43 @@ def live(manager):
     return result
 
 def request_refresh(manager):
-    with admitted(manager,1024,1) as (conn,check):
+    # Tiny bounded operational mailbox may work in critical mode, unlike
+    # business writes. Never create it without PG or a validated data mount.
+    with manager.paths.open(blocking=False) as root,manager.transaction() as conn:
+        s=os.fstatvfs(root)
+        if s.f_bavail*(s.f_frsize or s.f_bsize)<16*MIB or s.f_favail<32:
+            from .manager import InsufficientStorage
+            raise InsufficientStorage("operational metadata headroom")
         row=conn.execute("SELECT refresh_id,refresh_at,now()-refresh_at<interval '15 seconds' recent FROM storage_control WHERE singleton FOR UPDATE").fetchone()
         if row["recent"]:return {"id":row["refresh_id"],"reused":True}
         uid=uuid4()
         conn.execute("UPDATE storage_control SET refresh_id=%s,refresh_at=now() WHERE singleton",(uid,))
     return {"id":uid,"reused":False}
 
-def request_policy(manager,value,actor,expected):
+def request_policy(manager,value,actor,expected,replace_pending=None):
     value=validate(value);text(actor,200,empty=False)
     host=snapshot(manager.paths.identity)
     if host.get("status")!="measured" or not host.get("policy_id"):raise RevisionConflict("host_policy_unavailable")
     if str(expected)!=host["policy_id"]:raise RevisionConflict("storage_policy_changed")
-    with admitted(manager,4096,1) as (conn,check):
+    # Reject impossible configured floors before queuing. Increasing a
+    # feasible reserve may intentionally put the app into read-only mode.
+    from .policy import reserve_for
+    for fs in host.get("filesystems",{}).values():
+        if reserve_for(fs["total"],value)+fs.get("infrastructure_headroom",0)+64*MIB>=fs["total"]:
+            raise ValueError("reserve exceeds filesystem capacity")
+    # Same small operational mailbox, permitting recovery from an excessive
+    # configured reserve without weakening the absolute metadata floor.
+    with manager.paths.open(blocking=False) as root,manager.transaction() as conn:
+        s=os.fstatvfs(root)
+        if s.f_bavail*(s.f_frsize or s.f_bsize)<16*MIB or s.f_favail<32:
+            from .manager import InsufficientStorage
+            raise InsufficientStorage("operational metadata headroom")
         row=conn.execute("SELECT policy_id FROM storage_control WHERE singleton FOR UPDATE").fetchone()
-        if row["policy_id"] and str(row["policy_id"])!=host["policy_id"]:raise RevisionConflict("storage_policy_pending")
-        if value==host.get("policy"):return {"id":host["policy_id"],"unchanged":True}
+        pending=row["policy_id"] and str(row["policy_id"])!=host["policy_id"]
+        if pending and str(row["policy_id"])!=str(replace_pending):raise RevisionConflict("storage_policy_pending")
+        if not pending and value==host.get("policy"):return {"id":host["policy_id"],"unchanged":True}
         uid=uuid4()
-        conn.execute("UPDATE storage_control SET policy_id=%s,policy_config=%s,policy_actor=%s,policy_at=now() WHERE singleton",(uid,Jsonb(value),actor))
+        conn.execute("UPDATE storage_control SET policy_id=%s,policy_config=%s,policy_actor=%s,policy_expected_id=%s,policy_at=now() WHERE singleton",(uid,Jsonb(value),actor,expected))
     return {"id":uid,"unchanged":False}
 
 def candidates(manager,category):

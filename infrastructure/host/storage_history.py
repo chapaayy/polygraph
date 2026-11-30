@@ -5,7 +5,7 @@ are atomically replaced, never create a missing root or follow symlinks.
 """
 import json,os,stat,time
 from pathlib import Path
-from backend.app.storage.host import _open_root,filesystem
+from backend.app.storage.host import _open_root,filesystem,_mount_id
 from backend.app.storage.catalog import CATEGORIES,PG_OPERATIONAL_HEADROOM,MIB
 from backend.app.storage.policy import reserve_for
 from backend.app.storage.paths import Paths
@@ -68,10 +68,13 @@ def append(history,point):
 def update(c,current,out):
     if not current.get("filesystems"):return "unavailable"
     root=c["STORAGE_ROOT"]
-    with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(blocking=False):
+    with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(blocking=False) as rootfd:
         folder=str(Path(root)/CATEGORIES["system"].path)
         fd=_open_root(folder)
         try:
+            s=os.fstat(fd)
+            if _mount_id(fd)!=_mount_id(rootfd) or s.st_dev!=os.fstat(rootfd).st_dev or s.st_uid!=0 or s.st_mode&0o022:
+                raise RuntimeError("unsafe history directory")
             old=read_at(fd);new=append(old,sample(current))
             if new!=old:
                 fs=filesystem(folder)

@@ -315,3 +315,20 @@ class RealStorage(unittest.TestCase):
             self.assertGreater(result["overflow"],0)
             self.assertTrue(result["rebuild"])
         print("STORAGE_REAL_INOTIFY_OVERFLOW_OK")
+
+
+    def test_nested_bind_mount_excluded_even_same_device(self):
+        from backend.app.storage.audit import audit_roots
+        import tempfile,subprocess
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            root=Path(folder);source=root/"outside";source.mkdir()
+            (source/"payload").write_bytes(b"x"*8192)
+            target=root/"inside";target.mkdir();mount=target/"nested";mount.mkdir()
+            subprocess.run(["sudo","mount","--bind",str(source),str(mount)],check=True)
+            try:
+                result=audit_roots([(str(target),"storage")])
+                self.assertEqual(result["excluded_mounts"],1)
+                self.assertIsNone(result["devices"][0]["project_allocated"])
+                self.assertEqual(result["devices"][0]["categories"]["structure"]["allocated"],target.stat().st_blocks*512)
+            finally:subprocess.run(["sudo","umount",str(mount)],check=True)
+        print("STORAGE_NESTED_BIND_EXCLUSION_OK")

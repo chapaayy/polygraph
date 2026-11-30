@@ -816,3 +816,38 @@ class RealSync(unittest.TestCase):
         self.assertEqual(self.query("SELECT plan_note FROM product_local_state WHERE product_id=%s",(pid,))[0]["plan_note"],"after")
         with self.assertRaises(ValueError):save(self.manager,self.scope,"invalid",{**DEFAULT,"completed_statuses":["x"],"incomplete_statuses":["x"]},"admin")
         print("RULES_ATOMIC_REPLAY_REVERT_LOCAL_AND_IMPORT_OK")
+
+
+    def test_storage_admin_manual_cleanup_and_live_registry(self):
+        from backend.app.storage.admin import cleanup_preview,cleanup_apply,registry
+        from backend.app.storage.catalog import CATEGORIES,MANAGED
+        for key in MANAGED:(Path(self.tmp.name)/CATEGORIES[key].path).mkdir(parents=True,mode=0o700)
+        m=self.manager
+        with m.open_temp("uploads",uuid4(),65536) as w:
+            w.write(b"hello")
+            obj=w.object
+            live=registry(m)
+            self.assertGreater(live["reserved_bytes"],0)
+            self.assertEqual(cleanup_preview(m,"uploads")["status"],"busy")
+        unknown=Path(self.tmp.name)/CATEGORIES["uploads"].path/"unknown"
+        unknown.write_bytes(b"keep")
+        with m.transaction() as conn:conn.execute("UPDATE storage_objects SET expires_at=now()-interval '1 second' WHERE id=%s",(obj.id,))
+        preview=cleanup_preview(m,"uploads")
+        self.assertEqual(preview["count"],1)
+        with m.lease(obj) as f:
+            self.assertEqual(cleanup_preview(m,"uploads")["status"],"busy")
+            with self.assertRaises(RevisionConflict):cleanup_apply(m,"uploads",preview["token"],"admin")
+            self.assertEqual(f.read(),b"hello")
+        with self.assertRaises(RevisionConflict):cleanup_apply(m,"uploads",preview["token"],"admin")
+        with m.transaction() as conn:conn.execute("UPDATE storage_objects SET expires_at=now()-interval '1 second' WHERE id=%s",(obj.id,))
+        preview=cleanup_preview(m,"uploads")
+        result=cleanup_apply(m,"uploads",preview["token"],"admin")
+        self.assertEqual(result["deleted"],1)
+        self.assertEqual(result["audit"],"recorded")
+        self.assertEqual(unknown.read_bytes(),b"keep")
+        self.assertEqual(registry(m)["reserved_bytes"],0)
+        recon=m.reconcile()["uploads"]
+        self.assertEqual(recon["unknown"],1)
+        self.assertEqual(recon["unexplained"],unknown.stat().st_blocks*512)
+        with self.assertRaises(ValueError):cleanup_preview(m,"postgres")
+        print("STORAGE_ADMIN_LIVE_LEASE_STALE_CLEANUP_OK")
