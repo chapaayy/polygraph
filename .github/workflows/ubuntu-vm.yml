@@ -1,10 +1,5 @@
 name: Clean Ubuntu VM
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'tests/integration/ubuntu-vm.sh'
-      - '.github/workflows/ubuntu-vm.yml'
   workflow_dispatch:
 permissions:
   contents: read

@@ -7,6 +7,8 @@ on:
       - 'backend/app/data/xlsx_export.py'
       - 'backend/app/data/policy.py'
       - 'backend/app/export_api.py'
+      - 'backend/app/main.py'
+      - 'backend/app/storage/maintenance.py'
       - 'backend/migrations/versions/0009_export_presets.py'
       - 'frontend/src/ExportPanel.vue'
       - 'tests/integration/export-browser.mjs'

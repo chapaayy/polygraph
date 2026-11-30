@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Real, disposable clean Ubuntu guest with separate data disk and real reboot.
-set -euo pipefail
+set -Eeuo pipefail
 tmp="$(mktemp -d)"
 port=22222
 pidfile="$tmp/qemu.pid"
@@ -38,6 +38,14 @@ git bundle create "$tmp/source.bundle" HEAD
 git bundle verify "$tmp/source.bundle"
 sshopts=(-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -i "$tmp/key" -p "$port")
 guest() { ssh "${sshopts[@]}" ci@127.0.0.1 "$@"; }
+diagnose() {
+  local rc="$1" line="$2"
+  trap - ERR
+  echo "VM_ASSERTION_FAILED line=$line status=$rc"
+  guest 'sudo systemctl show polygraph.service polygraph-storage-guard.service polygraph-storage-guard.timer -p Id -p ActiveState -p SubState -p Result -p ExecMainStatus; sudo docker ps -a --filter label=com.docker.compose.project=polygraph --format "{{.Names}} {{.Status}}"; mountpoint /mnt/polygraph-storage; sudo python3 -c "import json; d=json.load(open(\"/run/polygraph-host/guard.json\")); print({k:d.get(k) for k in (\"allowed\",\"reason\",\"error\",\"measured_at\")})"' || true
+  return "$rc"
+}
+trap 'diagnose "$?" "$LINENO"' ERR
 boot() {
   local data="$1"
   local accel=(-accel tcg -cpu max)
