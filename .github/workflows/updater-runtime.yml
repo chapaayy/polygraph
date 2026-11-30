@@ -27,7 +27,7 @@ jobs:
         run: |
           python -m pip install --no-cache-dir -r tests/requirements.txt
           python tests/fixtures/generate_example.py "$RUNNER_TEMP/updater-fixture.xlsx"
-          OLD=c0831a58339f68e92e7e23da1e3e8156a150841f
+          OLD=87b88cb5bea95f125b00de37fcd9ee09f5e293c6
           TARGET="$(git rev-parse HEAD)"
           git merge-base --is-ancestor "$OLD" "$TARGET"
           git worktree add --detach "$RUNNER_TEMP/polygraph-old" "$OLD"
@@ -53,7 +53,7 @@ jobs:
           sudo chown -R root:root "$RUNNER_TEMP/updater-mirror"
           echo "TEST_TARGET=$TARGET" >> "$GITHUB_ENV"
           echo "TEST_FAILING=$FAILING" >> "$GITHUB_ENV"
-      - name: Install original published release
+      - name: Install pinned, tested main baseline
         run: sudo env DOMAIN=localhost bash "$RUNNER_TEMP/polygraph-old/scripts/install.sh"
       - name: Actual two releases, low space, SQL failure, SIGKILL recovery and post-write guard
         run: sudo env PYTHONDONTWRITEBYTECODE=1 python3 tests/integration/updater-runtime.py "file://$RUNNER_TEMP/updater-mirror" "$TEST_TARGET" "$TEST_FAILING" "$RUNNER_TEMP/updater-fixture.xlsx"
