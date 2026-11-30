@@ -12,7 +12,7 @@ from time import monotonic
 from .production import ProductionStore,COLUMNS,SOURCE_FIELDS,DATE_FIELDS,NUMERIC,GROUPS
 from .codec import canonical,text
 from .snapshots import uuid
-from .policy import VERSION,CATEGORIES
+from .policy import VERSION,CATEGORIES,completion_label
 from .local import RevisionConflict
 
 MAX_PRODUCTS=1000
@@ -136,7 +136,7 @@ def local_cells(row,comment):
         "priority":typed(str(row["priority"]) if row["priority"] is not None else None,"number"),
         "first_seen":typed(row["first_seen"].isoformat()),"last_seen":typed(row["last_seen"].isoformat()),
         "manual_status":typed(row["manual_status"]),"assignment":typed(row["assignment"]),
-        "plan_kind":typed(row["plan_kind"]),"comment":typed(comment),"completion":typed("Неизвестно")}
+        "plan_kind":typed(row["plan_kind"]),"comment":typed(comment),"completion":typed(completion_label(row))}
 
 def observation_cells(o):
     reverse={v:k for k,v in SOURCE_FIELDS.items()}

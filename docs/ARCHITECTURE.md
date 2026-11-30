@@ -1,6 +1,6 @@
 # Утверждённая архитектура — 30.11.2026
 
-Модульный монолит: Vue 3 + TypeScript + Vite → Caddy HTTPS → FastAPI/Python → PostgreSQL (SQLAlchemy, Alembic). Worker использует PostgreSQL-очередь, bounded retries, lease и идемпотентность. OpenPyXL для ограниченного разбора, XlsxWriter для экспорта. Docker Compose; независимые host systemd updater, guard, backup/restore. Pytest, Vitest, Playwright, GitHub Actions. Версии зависимостей фиксируются при реализации. Без Redis/RabbitMQ/Kubernetes и связи с MAP/Outdoor.
+Модульный монолит: Vue 3 + TypeScript + Vite → Caddy HTTPS → FastAPI/Python → PostgreSQL (SQLAlchemy, Alembic). Worker использует PostgreSQL-очередь, bounded retries, lease и идемпотентность. Ограниченный собственный OOXML parser и XLSX renderer на stdlib zipfile; OpenPyXL используется в независимых тестах совместимости. Выбор stdlib writer вместо XlsxWriter уменьшает зависимости и исключает библиотечный scratch; реальный syscall audit обязателен. Docker Compose; независимые host systemd updater, guard, backup/restore. Pytest, Vitest, Playwright, GitHub Actions. Версии зависимостей фиксируются при реализации. Без Redis/RabbitMQ/Kubernetes и связи с MAP/Outdoor.
 
 Модули backend: core, auth, sources, imports, snapshots, normalization, identity, production, planning, policies, projections, history, queries, exports, storage, jobs, administration. Один контракт конфигурации, единый Storage Manager. PG/Caddy/Docker измеряются отдельными адаптерами; host guard сохраняет доступность диагностики при недоступности БД. Frontend не реализует бизнес-правила.
 

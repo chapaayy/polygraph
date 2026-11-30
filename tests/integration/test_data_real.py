@@ -581,3 +581,93 @@ class RealSync(unittest.TestCase):
         delete_preset(self.manager,self.scope,"employee",False,saved["id"],1)
         self.assertFalse(any(x["id"]==saved["id"] for x in list_presets(self.manager,self.scope,"employee")))
         self.assertEqual(self.query("SELECT count(*) n FROM storage_objects")[0]["n"],0)
+
+
+    def test_rule_replay_readonly_includes_partial_and_conflicts(self):
+        from backend.app.data.rule_replay import RuleReplay,ADAPTER,compare_mappings
+        self.first()
+        p=self.current_product("000900001")
+        LocalStore(self.manager).set_state(p["product_id"],expected_revision=1,actor="employee",plan_kind="note",plan_note="keep")
+        LocalStore(self.manager).comment(p["product_id"],"employee","keep comment")
+        partial=self.parsed(self.values[1:2])
+        meta=self.meta(1,"partial");view=self.preview(partial,meta)
+        self.apply(partial,view,meta)
+        replay=RuleReplay(self.manager)
+        before=self.query("SELECT count(*) n FROM projection_versions")[0]["n"]
+        a=replay.preview(self.scope,ADAPTER)
+        self.assertEqual(len(a["projections"]),2)
+        self.assertFalse(a["blocked"])
+        self.assertEqual(a["counts"]["unchanged"],34)
+        self.assertEqual(a["local_positions"],32)
+        self.assertEqual(replay.preview(self.scope,ADAPTER)["token"],a["token"])
+        self.assertEqual(self.query("SELECT count(*) n FROM projection_versions")[0]["n"],before)
+        self.assertEqual(self.query("SELECT plan_note FROM product_local_state WHERE product_id=%s",(p["product_id"],))[0]["plan_note"],"keep")
+        self.assertEqual(self.query("SELECT body FROM product_comments WHERE product_id=%s",(p["product_id"],))[0]["body"],"keep comment")
+        with self.assertRaises(ValueError):replay.preview(self.scope,"arbitrary")
+        def row(n,key):return {"sheet_no":1,"row_no":n,"order_key":"o","product_key":key}
+        c,_=compare_mappings([row(1,"A"),row(2,"A"),row(3,"B")],[row(1,"C"),row(2,"D"),row(3,"C")])
+        self.assertEqual((c["merge"],c["split"],c["identity_changed"]),(1,1,3))
+
+    def test_export_tcp_disconnect_releases_real_stream(self):
+        import json,random,socket,threading,time
+        from fastapi import FastAPI,HTTPException
+        import uvicorn
+        from backend.app.export_api import router
+        from backend.app.data.export import ExportStore,original,EXPORT_LOCK
+        from backend.app.auth import issue_token,valid_token
+        from urllib.request import Request,urlopen
+        from urllib.error import HTTPError
+        rng=random.Random(44)
+        alphabet="0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        values=[list(v) for v in self.values]
+        for v in values:v[4]="".join(rng.choices(alphabet,k=28000))
+        parsed=self.parsed(values)
+        view=self.preview(parsed)
+        self.assertEqual(view["errors"],[])
+        self.apply(parsed,view)
+        config=original()
+        store=ExportStore(self.manager)
+        token=store.preview(self.scope,config)["token"]
+        app=FastAPI()
+        key="integration-only-key"
+        cookie="__Host-polygraph="+issue_token(key)
+        def auth(req):
+            if not valid_token(key,req.cookies.get("__Host-polygraph")):raise HTTPException(401)
+            return {"actor":"admin","role":"admin"}
+        def origin(req):
+            if req.headers.get("origin")!="https://localhost":raise HTTPException(403)
+        app.include_router(router(auth,origin,lambda:self.manager))
+        sock=socket.socket();sock.setsockopt(socket.SOL_SOCKET,socket.SO_SNDBUF,4096);sock.bind(("127.0.0.1",0));sock.listen(16)
+        port=sock.getsockname()[1]
+        server=uvicorn.Server(uvicorn.Config(app,log_level="critical",access_log=False,lifespan="off"))
+        thread=threading.Thread(target=server.run,kwargs={"sockets":[sock]},daemon=True);thread.start()
+        try:
+            for _ in range(100):
+                if server.started:break
+                time.sleep(.02)
+            self.assertTrue(server.started)
+            body=json.dumps({"scope":str(self.scope),"config":config,"token":token}).encode()
+            head=(f"POST /api/exports/download HTTP/1.1\r\nHost: localhost\r\nOrigin: https://localhost\r\n"
+                  f"Cookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode()
+            client=socket.socket();client.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,4096);client.settimeout(30)
+            try:
+                client.connect(("127.0.0.1",port));client.sendall(head+body)
+                received=b""
+                while b"\r\n\r\n" not in received:received+=client.recv(1024)
+                self.assertIn(b"200 OK",received)
+                self.assertTrue(EXPORT_LOCK.locked(),"actual stream not blocked by slow client")
+                req=Request(f"http://127.0.0.1:{port}/api/exports/preview",data=body,headers={"Origin":"https://localhost","Cookie":cookie,"Content-Type":"application/json"})
+                with self.assertRaises(HTTPError) as busy:urlopen(req,timeout=10)
+                self.assertEqual(busy.exception.code,409)
+            finally:client.close()
+            for _ in range(100):
+                if not EXPORT_LOCK.locked():break
+                time.sleep(.05)
+            self.assertFalse(EXPORT_LOCK.locked())
+            with urlopen(req,timeout=30) as resp:self.assertEqual(json.load(resp)["total"],33)
+            self.assertEqual(self.query("SELECT count(*) n FROM storage_objects")[0]["n"],0)
+            self.assertEqual(len(list(Path(self.tmp.name).iterdir())),1) # identity marker only
+            print("EXPORT_TCP_DISCONNECT_CONCURRENCY_OK")
+        finally:
+            server.should_exit=True;thread.join(10)
+            self.assertFalse(thread.is_alive())

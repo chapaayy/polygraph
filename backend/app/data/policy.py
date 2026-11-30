@@ -32,5 +32,10 @@ def category_sql(kind,overdue_source):
             AND (CASE WHEN %(new_from)s::date IS NOT NULL OR %(new_to)s::date IS NOT NULL
               THEN (%(new_from)s::date IS NULL OR (ei.source_at AT TIME ZONE 'Europe/Samara')::date >= %(new_from)s::date)
                 AND (%(new_to)s::date IS NULL OR (ei.source_at AT TIME ZONE 'Europe/Samara')::date <= %(new_to)s::date)
-              ELSE ep.id=(SELECT projection_id FROM scope_current WHERE scope_id=st.scope_id) END))"""
+              ELSE ep.snapshot_id=(SELECT snapshot_id FROM scope_current WHERE scope_id=st.scope_id) END))"""
     raise ValueError("category")
+
+
+def completion_label(row):
+    # Display shares the current policy; no renderer-owned business decisions.
+    return 'Неизвестно'

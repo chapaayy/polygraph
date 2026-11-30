@@ -120,3 +120,6 @@ app.include_router(production_router(can_read,can_plan,admin,same_origin,storage
 
 from .export_api import router as export_router
 app.include_router(export_router(require('export'),same_origin,storage))
+
+from .rule_api import router as rule_router
+app.include_router(rule_router(admin,same_origin,storage))
