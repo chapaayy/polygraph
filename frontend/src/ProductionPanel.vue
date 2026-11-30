@@ -14,6 +14,7 @@ type History={events:EventItem[],local:{revision:number,actor:string,state:Recor
 const scope=ref(''),scopes=ref<Scope[]>([]), rows=ref<Row[]>([]), columns=ref<Column[]>([]), total=ref(0),offset=ref(0),limit=ref(30)
 const search=ref(''),presence=ref('present'),plan=ref('all'),deadline=ref('all'),manager=ref(''),client=ref(''),operation=ref(''),status=ref('')
 const sort=ref('plan'),direction=ref('asc'),group=ref('none'),revision=ref(0),saved=ref<Preferences['settings']>(null)
+const initializing=ref(true)
 const current=ref<Result['current']>(null),loading=ref(false),error=ref(''),notice=ref(''),settingsOpen=ref(false)
 const selected=ref<Record<string,number>>({}),editing=ref<{product_id:string,revision:number}[]>([]),editKind=ref('date'),editDate=ref(''),editNote=ref(''),planDialog=ref<HTMLDialogElement|null>(null)
 const detailDialog=ref<HTMLDialogElement|null>(null),detailRow=ref<Row|null>(null),detailTab=ref('observations'),obs=ref<Observations|null>(null),hist=ref<History|null>(null),obsOffset=ref(0),histOffset=ref(0),detailError=ref(''),comment=ref('')
@@ -58,7 +59,7 @@ async function init(){
     scopes.value=await api<Scope[]>('/production/scopes')
     scope.value=scopes.value.find(s=>s.scope_id===p.settings?.scope)?.scope_id||scopes.value[0]?.scope_id||''
     await load()
-  }catch(e){fail(e)}
+  }catch(e){fail(e)}finally{initializing.value=false}
 }
 function dateDisplay(v:string|null|undefined){if(!v)return '—';const m=/^(\d{4})-(\d{2})-(\d{2})(?:T(.*))?$/.exec(v);return m?m[3]+'.'+m[2]+'.'+m[1]+(m[4]&&m[4]!=='00:00:00'?' '+m[4]:''):v}
 function cellValue(r:Row,k:string):string{
@@ -120,9 +121,9 @@ onMounted(init)
     <div class="heading"><h1>Производство</h1><span class="muted" v-if="current">Ревизия {{current.revision}} · {{new Date(current.source_at).toLocaleString('ru-RU',{timeZone:'Europe/Samara'})}} · {{current.coverage}}</span></div>
     <p v-if="error" class="err" role="alert">{{error}}</p><p v-if="notice" role="status" class="muted">{{notice}}</p>
     <form class="toolbar" @submit.prevent="load(true)">
-      <label class="sr-only" for="prod-scope">Источник</label><select id="prod-scope" aria-label="Источник" v-model="scope" @change="load(true)"><option value="" disabled>Источник</option><option v-for="s in scopes" :key="s.scope_id" :value="s.scope_id">{{s.name}} — {{s.scope_key}}</option></select>
+      <label class="sr-only" for="prod-scope">Источник</label><select id="prod-scope" :disabled="initializing" aria-label="Источник" v-model="scope" @change="load(true)"><option value="" disabled>Источник</option><option v-for="s in scopes" :key="s.scope_id" :value="s.scope_id">{{s.name}} — {{s.scope_key}}</option></select>
       <input v-model="search" aria-label="Поиск продукции" placeholder="Номер, заявка, клиент…" maxlength="200">
-      <button type="submit">Найти</button>
+      <button type="submit" :disabled="initializing">Найти</button>
       <label>Присутствие<select v-model="presence" aria-label="Присутствие" @change="load(true)"><option value="present">В выгрузке</option><option value="absent">Нет в полной</option><option value="all">Все</option></select></label>
       <label>Ручной план<select v-model="plan" aria-label="Фильтр ручного плана" @change="load(true)"><option v-for="d in dateOptions" :key="d[0]" :value="d[0]">{{d[1]}}</option><option value="note">Пометка / месяц</option></select></label>
       <label>Срок 1С<select v-model="deadline" aria-label="Фильтр срока 1С" @change="load(true)"><option v-for="d in dateOptions" :key="d[0]" :value="d[0]">{{d[1]}}</option></select></label>

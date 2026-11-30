@@ -49,14 +49,14 @@ async function login(page,username,pass){
   await page.getByRole('button',{name:'Войти',exact:true}).click()
   await page.getByRole('heading',{name:'Производство',exact:true}).waitFor()
 }
-async function queryAction(page,action){
-  const response=page.waitForResponse(r=>r.url().includes('/api/production?')&&r.request().method()==='GET')
+async function queryAction(page,action,expected={}){
+  const response=page.waitForResponse(r=>r.url().includes('/api/production?')&&r.request().method()==='GET'&&Object.entries(expected).every(([k,v])=>new URL(r.url()).searchParams.get(k)===v))
   await action();const result=await response;assert.equal(result.status(),200)
   return result.json()
 }
 async function search(page,value){
   await page.getByLabel('Поиск продукции').fill(value)
-  return queryAction(page,()=>page.getByRole('button',{name:'Найти',exact:true}).click())
+  return queryAction(page,()=>page.getByRole('button',{name:'Найти',exact:true}).click(),{search:value})
 }
 const adminBrowser=await chromium.launch()
 const admin=await adminBrowser.newContext({ignoreHTTPSErrors:true})
@@ -84,7 +84,7 @@ try{
     try{
       const p=await ctx.newPage();await login(p,'planner',employeePassword)
       await p.locator('#prod-scope option').filter({hasText:'Production test'}).waitFor({state:'attached'})
-      await queryAction(p,()=>p.locator('#prod-scope').selectOption(scope))
+      await queryAction(p,()=>p.locator('#prod-scope').selectOption(scope),{scope})
       assert.equal((await search(p,'000900032')).total,1)
       const table=p.locator('.desktop-table')
       await table.getByRole('button',{name:'000900032',exact:true}).click()
@@ -116,7 +116,7 @@ try{
       for(const row of result.rows.filter(x=>['000900001','000900002'].includes(x.number))){
         assert.equal(row.plan_date,target);assert.equal(row.fields.deadline[0],'2026-12-01T00:00:00')
       }
-      await queryAction(p,()=>p.getByLabel('Группировка',{exact:true}).selectOption('manager'))
+      await queryAction(p,()=>p.getByLabel('Группировка',{exact:true}).selectOption('manager'),{group:'manager'})
       await table.locator('.group-row').first().waitFor()
       await p.getByRole('button',{name:'Колонки и вид'}).click()
       const settings=p.locator('.settings')
@@ -134,7 +134,9 @@ try{
       assert.equal(saved.settings.columns.find(c=>c.key==='brand').visible,false)
       assert.equal(saved.settings.columns.find(c=>c.key==='number').width,175)
       assert.equal(saved.settings.columns.findIndex(c=>c.key==='number'),beforeIndex+(beforeIndex===0?1:-1))
-      await p.reload()
+      await p.getByRole('button',{name:'Выйти',exact:true}).click()
+      await p.getByRole('button',{name:'Войти',exact:true}).waitFor()
+      await login(p,'planner',employeePassword)
       await p.locator('.desktop-table tbody tr').first().waitFor()
       assert.equal(await p.locator('.desktop-table thead').getByRole('button',{name:'Бренд',exact:true}).count(),0)
       assert.equal(await p.getByRole('button',{name:'Импорт',exact:true}).count(),0)
@@ -163,7 +165,7 @@ try{
   const viewer=await adminBrowser.newContext({ignoreHTTPSErrors:true})
   const viewerPage=await viewer.newPage();await login(viewerPage,'viewer',employeePassword)
   await viewerPage.locator('#prod-scope option').filter({hasText:'Production test'}).waitFor({state:'attached'})
-  await queryAction(viewerPage,()=>viewerPage.locator('#prod-scope').selectOption(scope))
+  await queryAction(viewerPage,()=>viewerPage.locator('#prod-scope').selectOption(scope),{scope})
   assert.equal(await viewerPage.getByRole('button',{name:'Сотрудники',exact:true}).count(),0)
   assert.equal(await viewerPage.getByRole('button',{name:'Импорт',exact:true}).count(),0)
   const row=(await request(viewer,'/production?'+new URLSearchParams({scope,limit:'1'}))).rows[0]
@@ -197,6 +199,12 @@ try{
   await confirm(importers[stale],[a,b][stale].id)
   await waitJob(importers[stale],[a,b][stale].id,['noop'])
   assert.deepEqual(new Set(states.map(x=>x.actor)),new Set(['importer1','importer2']))
+  const preserved=await request(admin,'/production?'+new URLSearchParams({scope,search:'00090000',sort:'number'}))
+  assert.equal(preserved.rows.find(x=>x.number==='000900001').plan_kind,'cleared')
+  assert.equal(preserved.rows.find(x=>x.number==='000900002').plan_date,'2026-12-11')
+  const multi=(await request(admin,'/production?'+new URLSearchParams({scope,search:'000900032'}))).rows[0]
+  const history=await request(admin,'/production/'+multi.product_id+'/history?'+new URLSearchParams({scope}))
+  assert.equal(history.comments.filter(x=>x.body.startsWith('<img src=x')).length,2)
   for(const c of importers)await c.close()
   console.log('PRODUCTION_REAL_RBAC_CSRF_XSS_REVOKE_CONCURRENT_USERS_OK')
   // Real bounded login rate limit, after all successful authentication checks.
