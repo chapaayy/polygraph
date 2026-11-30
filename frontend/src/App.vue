@@ -6,6 +6,7 @@ import AccountsPanel from './AccountsPanel.vue'
 import RulesPanel from './RulesPanel.vue'
 import StoragePanel from './StoragePanel.vue'
 import BackupPanel from './BackupPanel.vue'
+import UpdatePanel from './UpdatePanel.vue'
 type Session={authenticated:boolean,actor:string,display_name:string,role:string,permissions:string[]}
 const username=ref(''),password=ref(''), session=ref<Session|null>(null),loading=ref(true),error=ref(''),busy=ref(false)
 const tab=ref('production')
@@ -40,6 +41,7 @@ onMounted(check)
     <button v-if="permits('admin')" @click="switchTab('rules')" :aria-pressed="tab==='rules'">Правила обработки</button>
     <button v-if="permits('admin')" @click="switchTab('system')" :aria-pressed="tab==='system'">Хранилище</button>
     <button v-if="permits('admin')" @click="switchTab('backup')" :aria-pressed="tab==='backup'">Резервные копии</button>
+    <button v-if="permits('admin')" @click="switchTab('updates')" :aria-pressed="tab==='updates'">Обновления</button>
   </nav><div v-if="session" class="user"><span>{{session.display_name}}</span><button @click="logout">Выйти</button></div></header>
   <main>
     <p v-if="loading">Загрузка…</p>
@@ -55,6 +57,7 @@ onMounted(check)
       <RulesPanel v-else-if="tab==='rules'&&permits('admin')"/>
       <StoragePanel v-else-if="tab==='system'&&permits('admin')"/>
       <BackupPanel v-else-if="tab==='backup'&&permits('admin')"/>
+      <UpdatePanel v-else-if="tab==='updates'&&permits('admin')"/>
     </template>
     <p v-if="error" role="alert">{{error}}</p>
   </main>

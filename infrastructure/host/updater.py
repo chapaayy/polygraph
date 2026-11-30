@@ -73,7 +73,7 @@ class Updater:
 
     def check_release(self,request=None):
         if self.marker.exists():raise RuntimeError("update recovery required")
-        self.state.update(request_id=request,error=None,operation_id=str(uuid4()))
+        self.state.update(request_id=request,error=None,operation_id=str(uuid4()),old=None,target=None,writes_opened=False,downtime_started=False,backup=None)
         self.phase("checking")
         try:
             self.state["available"]=available(read_config(self.config)["RELEASE_ID"])
@@ -291,7 +291,7 @@ class Updater:
         self.finish("rolled_back",self.state.get("error"))
 
     def recover(self):
-        if self.state.get("phase") in TERMINAL and not self.marker.exists() and not self.runtime.exists():return
+        if self.state.get("phase") in TERMINAL-{"forward_required","recovery_required"} and not self.marker.exists() and not self.runtime.exists():return
         if not self.state.get("old") or not self.state.get("target"):
             self.finish("failed","interrupted_check");return
         if self.state.get("writes_opened"):
@@ -300,6 +300,12 @@ class Updater:
                 new=self.releases/sha(self.state["target"])
                 self.switch(self.state["target"]);self.start_guard();self.health(new);self.open_new(new)
             except Exception as exc:self.finish("forward_required",type(exc).__name__)
+        elif not self.state.get("downtime_started"):
+            # Refusal while site is live must not stop or recreate it.
+            self.clear_barrier();self.system("start","polygraph-backup.timer")
+            try:self.cleanup_work()
+            except Exception:self.state["cleanup"]="manual_review"
+            self.finish("failed","interrupted_preparation")
         elif self.marker.exists() or self.state["phase"] in ("closing","backup","cloning","migrating","swapping","starting","validated","recovery_required"):
             try:self.rollback()
             except Exception as exc:self.finish("recovery_required",type(exc).__name__)
@@ -320,7 +326,7 @@ class Updater:
         # Bound retained directories. Unknown releases are never pruned.
         if len(list(self.releases.iterdir()))>=5:raise RuntimeError("release retention requires review")
         self.state.update(operation_id=str(uuid4()),request_id=request,old=oldsha,target=target,available=offer,
-            error=None,backup=None,writes_opened=False,started_at=time.time(),current=oldsha)
+            error=None,backup=None,writes_opened=False,downtime_started=False,started_at=time.time(),current=oldsha)
         self.phase("preparing")
         try:
             size=int(self.sql(old,"SELECT pg_database_size('polygraph')"))
@@ -340,6 +346,7 @@ class Updater:
             self.stop_background();self.barrier();self.drain()
             # Fresh capacity check before stopping the production service.
             size=int(self.sql(old,"SELECT pg_database_size('polygraph')"));self.preflight(size,False)
+            self.phase("closing",downtime_started=True)
             self.stop_application(old)
             self.phase("backup")
             # Full pre-update backup from frozen business state, protected and
@@ -369,11 +376,11 @@ class Updater:
             self.state["error"]=type(exc).__name__
             self.persist()
             if self.state.get("writes_opened"):self.finish("forward_required",type(exc).__name__)
-            elif self.marker.exists():
+            elif self.marker.exists() and self.state.get("downtime_started"):
                 try:self.rollback()
                 except Exception as rec:self.finish("recovery_required",type(rec).__name__)
             else:
-                try:self.cleanup_work()
+                try:self.clear_barrier();self.system("start","polygraph-backup.timer");self.cleanup_work()
                 except Exception:self.state["cleanup"]="manual_review"
                 self.finish("failed",type(exc).__name__)
             raise
@@ -381,6 +388,7 @@ class Updater:
     def tick(self):
         if self.marker.exists() or self.state.get("phase") not in TERMINAL:
             if self.state.get("phase") not in ("forward_required","recovery_required"):self.recover()
+            else:replace(OUT/NAME,self.state,0o644)
             return
         if self.state.get("phase") in ("forward_required","recovery_required"):
             replace(OUT/NAME,self.state,0o644);return

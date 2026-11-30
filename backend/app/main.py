@@ -137,3 +137,6 @@ app.include_router(storage_router(admin,same_origin,storage))
 
 from .backup_api import router as backup_router
 app.include_router(backup_router(admin,same_origin,storage))
+
+from .update_api import router as update_router
+app.include_router(update_router(admin,same_origin,storage))
