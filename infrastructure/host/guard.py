@@ -20,6 +20,7 @@ from infrastructure.host.settings import read_config
 from infrastructure.host.preflight import docker_root,validate_tree
 from infrastructure.host.storage_policy import read as read_policy,write as write_policy
 from backend.app.storage.policy import reserve_for,validate as validate_policy
+from infrastructure.host.storage_history import update as history_update
 
 OUT=Path("/run/polygraph-host")
 MAX_SNAPSHOT=64*1024
@@ -189,7 +190,7 @@ def collect():
         old=json.loads((OUT/"guard.json").read_text())
     except Exception: pass
     if old.get("boot_id")==current["boot_id"] and old.get("storage_id")==current["storage_id"]:
-        for key in ("details","details_at","details_monotonic","refresh_id","refresh_state"):
+        for key in ("details","details_at","details_monotonic","refresh_id","refresh_state","history_status"):
             if key in old: current[key]=old[key]
     refresh=request.get("refresh_id")
     forced=bool(refresh and (refresh!=current.get("refresh_id") or current.get("refresh_state")=="running"))
@@ -217,6 +218,9 @@ def collect():
         current["details_monotonic"]=time.monotonic()
         if forced:current["refresh_state"]="complete" if current["details"]["project_audit"]["status"]=="measured" and not current["details"]["project_audit"]["value"]["errors"] else "error"
         publish(current)
+    try:current["history_status"]=history_update(c,current,OUT)
+    except Exception as exc:current["history_status"]="unavailable";current["history_error"]=type(exc).__name__
+    publish(current)
 
 def main():
     # systemd and manual force-details share the same lock, with no persistent lock file.

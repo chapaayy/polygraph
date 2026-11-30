@@ -123,3 +123,6 @@ app.include_router(export_router(require('export'),same_origin,storage))
 
 from .rule_api import router as rule_router
 app.include_router(rule_router(admin,same_origin,storage))
+
+from .storage_api import router as storage_router
+app.include_router(storage_router(admin,same_origin,storage))
