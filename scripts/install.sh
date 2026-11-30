@@ -54,7 +54,7 @@ fi
 cd "$RELEASE"
 # Never rebuild an already installed identical release during repeat install.
 if ! docker image inspect "polygraph-api:$SHA" "polygraph-caddy:$SHA" >/dev/null 2>&1; then
-    docker compose --env-file "$CONFIG" build
+    docker compose --env-file "$CONFIG" --env-file "$BASE/config/storage-policy.env" build
 fi
 # Independent host guard; /run is tmpfs, no persistent telemetry log.
 for name in polygraph-storage-guard.service polygraph-storage-guard.timer; do
@@ -90,7 +90,7 @@ WorkingDirectory=$BASE/current
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStartPre=/usr/bin/python3 -m infrastructure.host.preflight --config $CONFIG --mode start
 ExecStartPre=/usr/bin/test -r /run/polygraph-host/guard.json
-ExecStart=/usr/bin/docker compose --env-file $CONFIG up -d --no-build --wait --wait-timeout 180
+ExecStart=/usr/bin/docker compose --env-file $CONFIG --env-file $BASE/config/storage-policy.env up -d --no-build --wait --wait-timeout 180
 ExecStop=/usr/bin/docker compose --env-file $CONFIG stop
 TimeoutStartSec=240
 TimeoutStopSec=90

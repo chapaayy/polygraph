@@ -18,6 +18,7 @@ from backend.app.storage.paths import Paths
 from backend.app.storage.catalog import CATEGORIES, MIB, PG_OPERATIONAL_HEADROOM
 from backend.app.storage.host import _open_root, _mount_id, GIB
 from infrastructure.host.settings import read_config
+from infrastructure.host.storage_policy import read as read_policy
 from infrastructure.host.preflight import check,validate_tree
 
 MAX_DUMP=512*MIB
@@ -104,7 +105,7 @@ def recover(config,pending):
     pending.rmdir();sync_dir(pending.parent)
 
 def run(config,action,backup_id=None):
-    c=read_config(config);root=c["STORAGE_ROOT"]
+    c=read_config(config);root=c["STORAGE_ROOT"];policy=read_policy(c)[1]
     with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(exclusive=True,blocking=False) as fd:
         validate_tree(fd,root)
         directory=Path(root)/CATEGORIES["scheduled"].path
@@ -120,7 +121,7 @@ def run(config,action,backup_id=None):
             original_size=meta.get("database_bytes",MAX_DUMP)
             if type(original_size) is not int or not 0<original_size<=MAX_DUMP:
                 raise RuntimeError("invalid backup database size metadata")
-            check([(root,PG_OPERATIONAL_HEADROOM+3*max(dbsize(config),original_size)+128*MIB,4096)])
+            check([(root,PG_OPERATIONAL_HEADROOM+3*max(dbsize(config),original_size)+128*MIB,4096)],policy)
             identity=uuid4()
             pending.mkdir(mode=0o700);sync_dir(directory)
             write_json(pending/"intent.json",{"id":str(identity)})
@@ -140,7 +141,7 @@ def run(config,action,backup_id=None):
             raise RuntimeError("local backup retention budget full")
         size=dbsize(config)
         if size>MAX_DUMP: raise RuntimeError("database exceeds initial backup budget")
-        check([(root,PG_OPERATIONAL_HEADROOM+MAX_DUMP+3*size+128*MIB,8192)])
+        check([(root,PG_OPERATIONAL_HEADROOM+MAX_DUMP+3*size+128*MIB,8192)],policy)
         identity=uuid4()
         pending.mkdir(mode=0o700)
         sync_dir(directory)
@@ -164,7 +165,7 @@ def run(config,action,backup_id=None):
                     total+=len(chunk)
                     if total>MAX_DUMP: raise RuntimeError("dump exceeds byte budget")
                     # Re-evaluate free space during stream, including restore peak.
-                    check([(root,PG_OPERATIONAL_HEADROOM+len(chunk)+3*size+128*MIB,4096)])
+                    check([(root,PG_OPERATIONAL_HEADROOM+len(chunk)+3*size+128*MIB,4096)],policy)
                     f.write(chunk)
                 f.flush();os.fsync(f.fileno())
             if proc.wait(timeout=180)!=0: raise RuntimeError("pg_dump failed")

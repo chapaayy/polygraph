@@ -18,6 +18,8 @@ from backend.app.storage.audit import audit_roots,deleted_open
 from backend.app.storage.paths import Paths
 from infrastructure.host.settings import read_config
 from infrastructure.host.preflight import docker_root,validate_tree
+from infrastructure.host.storage_policy import read as read_policy,write as write_policy
+from backend.app.storage.policy import reserve_for,validate as validate_policy
 
 OUT=Path("/run/polygraph-host")
 MAX_SNAPSHOT=64*1024
@@ -29,7 +31,8 @@ def entry(fn):
     try: return {"status":"measured","value":fn()}
     except Exception as exc: return {"status":"unavailable","error":type(exc).__name__}
 
-def resources(c):
+def resources(c,policy=None):
+    if policy is None:policy=read_policy(c)[1]
     root=c["STORAGE_ROOT"]
     with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(blocking=False) as fd:
         validate_tree(fd,root)
@@ -39,13 +42,30 @@ def resources(c):
     storage_device=filesystem(root).device
     for name,path in targets.items():
         fs=filesystem(path)
-        rb=max(5*GIB,(fs.total+9)//10);ri=max(1024,(fs.inode_total+19)//20)
+        rb=reserve_for(fs.total,policy);ri=max(1024,(fs.inode_total+19)//20)
         headroom=PG_OPERATIONAL_HEADROOM if fs.device==storage_device else 0
         result[name]={**asdict(fs),"reserve":rb,"inode_reserve":ri,
                       "infrastructure_headroom":headroom,
                       "allowed":fs.available>=rb+headroom and fs.inode_available>=ri,
                       "warning":fs.available<2*rb+headroom or fs.inode_available<2*ri}
     return result
+
+def control(config):
+    # PG may be stopped or not migrated; host measurements still work.
+    try:
+        raw=command(["docker","compose","--env-file",config,"exec","-T","postgres","psql","-XAt","-U","postgres","-d","polygraph","-v","ON_ERROR_STOP=1",
+            "-c","SELECT row_to_json(c) FROM storage_control c WHERE singleton"],timeout=4)
+        return json.loads(raw) if raw else {}
+    except Exception:return {}
+
+def log_settings():
+    ids=command(["docker","ps","-aq","--filter","label=com.docker.compose.project=polygraph"]).splitlines()
+    if len(ids)>32:raise RuntimeError("container bound")
+    rows=[]
+    for cid in ids:
+        v=json.loads(command(["docker","inspect","--format","{{json .HostConfig.LogConfig}}",cid]))
+        rows.append({"driver":v.get("Type"),"max_size":v.get("Config",{}).get("max-size"),"max_file":v.get("Config",{}).get("max-file")})
+    return rows
 
 def pg_diagnostics(config):
     sql="""SELECT json_build_object(
@@ -145,8 +165,22 @@ def collect():
     c=read_config(args.config);root=c["STORAGE_ROOT"]
     current={"storage_id":c["STORAGE_ID"],"boot_id":Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
              "measured_monotonic":time.monotonic(),"measured_at":time.time()}
+    request=control(args.config)
     try:
-        current["filesystems"]=resources(c)
+        policy_id,policy=read_policy(c)
+        if request.get("policy_id") and request["policy_id"]!=policy_id:
+            try:
+                desired=validate_policy(request["policy_config"])
+                with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(exclusive=True,blocking=False) as fd:
+                    validate_tree(fd,root)
+                    # No managed writer can start on the old policy after this point.
+                    publish({**current,"allowed":False,"policy_state":"applying"})
+                    write_policy(c,request["policy_id"],desired)
+                policy_id,policy=read_policy(c)
+            except Exception as exc:
+                current["policy_error"]=type(exc).__name__
+        current["policy_id"]=policy_id;current["policy"]=policy
+        current["filesystems"]=resources(c,policy)
         current["allowed"]=all(fs["allowed"] for fs in current["filesystems"].values())
     except Exception as exc:
         current["allowed"]=False;current["error"]=type(exc).__name__
@@ -155,12 +189,16 @@ def collect():
         old=json.loads((OUT/"guard.json").read_text())
     except Exception: pass
     if old.get("boot_id")==current["boot_id"] and old.get("storage_id")==current["storage_id"]:
-        for key in ("details","details_at","details_monotonic"):
+        for key in ("details","details_at","details_monotonic","refresh_id","refresh_state"):
             if key in old: current[key]=old[key]
+    refresh=request.get("refresh_id")
+    forced=bool(refresh and (refresh!=current.get("refresh_id") or current.get("refresh_state")=="running"))
+    if forced:current.update(refresh_id=refresh,refresh_state="running")
     # Publish fast resource decision before potentially slow diagnostic scans.
     publish(current)
-    if args.force_details or time.monotonic()-current.get("details_monotonic",-1000)>=300:
+    if args.force_details or forced or time.monotonic()-current.get("details_monotonic",-1000)>=300:
         if current.get("error"):
+            if forced:current["refresh_state"]="error";publish(current)
             return
         pgroot=Path(root)/CATEGORIES["postgres"].path
         current["details"]={
@@ -173,9 +211,11 @@ def collect():
             "project_audit":entry(lambda:project_audit(c)),
             "layer_inventory":entry(docker_layers),
             "deleted_open":entry(deleted_open),
+            "log_settings":entry(log_settings),
         }
         current["details_at"]=time.time()
         current["details_monotonic"]=time.monotonic()
+        if forced:current["refresh_state"]="complete" if current["details"]["project_audit"]["status"]=="measured" and not current["details"]["project_audit"]["value"]["errors"] else "error"
         publish(current)
 
 def main():

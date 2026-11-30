@@ -11,8 +11,9 @@ def snapshot(identity):
         if len(data)>65536: raise ValueError("oversized host snapshot")
         value=json.loads(data)
         age=time.monotonic()-value["measured_monotonic"]
-        if value["storage_id"]!=identity or value["boot_id"]!=Path("/proc/sys/kernel/random/boot_id").read_text().strip() or not 0<=age<=150:
+        if value["storage_id"]!=identity or value["boot_id"]!=Path("/proc/sys/kernel/random/boot_id").read_text().strip() or age<0:
             raise ValueError("stale host snapshot")
+        if age>150:return {**value,"status":"stale","allowed":False}
         return {"status":"measured",**value}
     except Exception:
         return {"status":"unavailable","allowed":False}

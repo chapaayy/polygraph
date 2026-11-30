@@ -3,7 +3,8 @@ import os
 from pathlib import Path
 from .storage.paths import Paths
 from .storage.manager import StorageManager
-from .storage.guard import require_safe
+from .storage.guard import require_safe,snapshot
+from .storage.policy import validate,DEFAULT
 from .storage.catalog import PG_OPERATIONAL_HEADROOM
 
 def secret(name):
@@ -23,4 +24,5 @@ def storage():
                             identity=os.environ["STORAGE_ID"],
                             require_mount=True,category_binds=True),
                             admission_gate=lambda: require_safe(os.environ["STORAGE_ID"]),
-                            infrastructure_bytes=PG_OPERATIONAL_HEADROOM)
+                            infrastructure_bytes=PG_OPERATIONAL_HEADROOM,
+                            policy_provider=lambda:validate(snapshot(os.environ['STORAGE_ID']).get('policy',DEFAULT)))

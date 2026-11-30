@@ -2,8 +2,8 @@ name: polygraph
 x-logs: &logs
   driver: local
   options:
-    max-size: "10m"
-    max-file: "3"
+    max-size: "${POLYGRAPH_LOG_MAX_SIZE:-10m}"
+    max-file: "${POLYGRAPH_LOG_MAX_FILE:-3}"
 x-app: &app
   image: polygraph-api:${RELEASE_ID:?required}
   build:

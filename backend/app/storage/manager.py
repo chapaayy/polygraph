@@ -44,9 +44,10 @@ class Object:
     category: str
 
 class StorageManager:
-    def __init__(self, dsn, paths: Paths, *, reserve_bytes=None, reserve_inodes=None, admission_gate=None, infrastructure_bytes=0):
+    def __init__(self, dsn, paths: Paths, *, reserve_bytes=None, reserve_inodes=None, admission_gate=None, infrastructure_bytes=0, policy_provider=None):
         self.dsn, self.paths = dsn, paths
         self.admission_gate=admission_gate
+        self.policy_provider=policy_provider
         if type(infrastructure_bytes) is not int or infrastructure_bytes < 0:
             raise ValueError('invalid infrastructure headroom')
         self.infrastructure_bytes=infrastructure_bytes
@@ -69,6 +70,9 @@ class StorageManager:
         unit = s.f_frsize or s.f_bsize
         available = s.f_bavail*unit
         rb = self.reserve_bytes if self.reserve_bytes is not None else max(5*1024**3, (s.f_blocks*unit+9)//10)
+        if self.policy_provider is not None:
+            from .policy import reserve_for
+            rb=max(rb,reserve_for(s.f_blocks*unit,self.policy_provider()))
         ri = self.reserve_inodes if self.reserve_inodes is not None else max(1024, (s.f_files+19)//20)
         if not s.f_files or not unit:
             raise UnsafeStorage("filesystem metrics unavailable")
@@ -87,7 +91,8 @@ class StorageManager:
         with self.transaction() as conn:
             self._capacity(conn, directory, extra=growth, inodes=1)
             totals = conn.execute("SELECT count(*) AS n, coalesce(sum(max_logical + %s) FILTER (WHERE category=%s),0) AS category_bytes, coalesce(sum(max_logical + %s) FILTER (WHERE category IN ('uploads','import','exports')),0) AS temp FROM storage_objects", (OVERHEAD,category,OVERHEAD)).fetchone()
-            if totals["n"] >= MAX_OBJECTS or (totals["category_bytes"] or 0)+growth > c.pool_limit or (c.kind=="temporary" and totals["temp"]+growth>TEMPORARY_POOL):
+            pool=TEMPORARY_POOL if self.policy_provider is None else self.policy_provider()['temp_pool_mib']*MIB
+            if totals["n"] >= MAX_OBJECTS or (totals["category_bytes"] or 0)+growth > c.pool_limit or (c.kind=="temporary" and totals["temp"]+growth>pool):
                 raise InsufficientStorage("category or global temporary budget exhausted")
             conn.execute("INSERT INTO storage_objects(id,category,task_id,device,max_logical,remaining_bytes,remaining_inodes,state,lease_id,expires_at) VALUES (%s,%s,%s,%s,%s,%s,1,'reserved',%s,now()+make_interval(secs=>%s))",
                          (oid,category,task_id,os.fstat(directory).st_dev,maximum,growth,lease,c.ttl))

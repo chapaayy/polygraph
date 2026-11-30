@@ -8,6 +8,8 @@ from backend.app.auth import password_hash
 from backend.app.storage.catalog import CATEGORIES, MANAGED
 from backend.app.storage.host import _open_root, _mount_id
 from infrastructure.host.settings import canonical, domain, read_config
+from infrastructure.host.storage_policy import NAME,ZERO,write as write_policy
+from backend.app.storage.policy import DEFAULT
 
 def durable_write(path, data, mode):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode)
@@ -52,6 +54,7 @@ def main():
         with Paths(str(root),identity=old["STORAGE_ID"],require_mount=args.require_mount).open(): pass
         for name in ("db_password","pg_super_password","admin_hash","session_key"):
             if not (config/"secrets"/name).is_file(): raise RuntimeError("existing secret missing")
+        if not (config/NAME).exists():write_policy(old,ZERO,DEFAULT,initial=True)
         return
     if config.exists() and any(config.iterdir()):
         raise RuntimeError("incomplete existing config; inspect manually")
@@ -95,6 +98,7 @@ def main():
     values={"DOMAIN":args.domain,"STORAGE_ROOT":str(root),"CONFIG_ROOT":str(config),
             "STORAGE_ID":identity,"RELEASE_ID":args.release,"REQUIRE_MOUNT":str(int(args.require_mount))}
     durable_write(env,"\n".join(f"{k}={v}" for k,v in values.items()),0o600)
+    write_policy(values,ZERO,DEFAULT,initial=True)
     print("New administrator password: read root-only",bootstrap/"initial-admin-password")
 
 if __name__=="__main__": main()
