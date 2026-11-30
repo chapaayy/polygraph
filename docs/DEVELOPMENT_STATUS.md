@@ -25,3 +25,7 @@
 - Production writes не добавлены, измеритель только читает /proc и метаданные; тесты используют автоматически очищаемые временные каталоги. Docker/PG/Ubuntu VM пока недоступны локально; CI ещё не проверен. Не закрывать этап 1.
 
 - Коммит измерителей: 2402cff010d5335cfa56f82ccf4b3f31b97a9034. Добавлен автоматический round-trip synthetic XLSX и начальный Fast CI (Ubuntu runner, реальные FS tests, проверка tracked operational files). Локально `python -m unittest discover -s tests -v`: 7/7 OK (0.025 s), включая cleanup synthetic workbook; Git blob теста 029451046ef7c15ffab0061477b81ad7654622a9. Удалённый CI ещё не подтверждён; runner не заменяет clean Ubuntu VM. Следующий шаг: единый каталог категорий, PostgreSQL registry/reservations и атомарный admission, проверка mounts и lifecycle.
+
+## Продолжение этапа 1
+- Fast CI e9549c8: [46426151009](https://github.com/chapaayy/polygraph/actions/runs/46426151009), job 141873504239, Success. Повтор не нужен.
+- Добавлены catalog.py, paths.py, schema.sql, manager.py: ограниченное файловое API, durable PG intent, advisory lock, root/category flock, bounded writes/fsync, lease, cleanup. Требуется интеграционная проверка на реальной PG и малом FS. Не подключать к бизнес-функциям до приёмки. Не готово: immediate abort cleanup, startup reconciliation и unknown diagnostics, инфраструктурный PG/WAL peak budget, host guard, Compose/auth/install/backup. Реальные тесты добавляются следующим коммитом. Этап 1 открыт.
