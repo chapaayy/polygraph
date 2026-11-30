@@ -1,0 +1,75 @@
+name: Final runtime acceptance
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/integration/final-browser.mjs'
+      - 'tests/integration/final-physical-audit.py'
+      - '.github/workflows/final-runtime.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  workflow-and-physical:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Small synthetic data and separate ext4 filesystem
+        run: |
+          python -m pip install --no-cache-dir -r tests/requirements.txt
+          mkdir -p "$RUNNER_TEMP/polygraph-final"
+          python tests/fixtures/generate_example.py "$RUNNER_TEMP/polygraph-final/synthetic.xlsx"
+          truncate -s 20G "$RUNNER_TEMP/polygraph-final/storage.img"
+          mkfs.ext4 -F "$RUNNER_TEMP/polygraph-final/storage.img"
+          sudo mkdir -p /mnt/polygraph-final
+          sudo mount -o loop "$RUNNER_TEMP/polygraph-final/storage.img" /mnt/polygraph-final
+      - name: Install exact candidate on separate filesystem
+        run: sudo env DOMAIN=localhost STORAGE_ROOT=/mnt/polygraph-final REQUIRE_MOUNT=1 bash scripts/install.sh
+      - name: Prepare locked Chromium
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Full actual browser workflow
+        run: |
+          export POLYGRAPH_TEST_ADMIN_PASSWORD="$(sudo cat /run/polygraph-bootstrap/initial-admin-password)"
+          export POLYGRAPH_TEST_XLSX="$RUNNER_TEMP/polygraph-final/synthetic.xlsx"
+          export POLYGRAPH_TEST_EXPORT="$RUNNER_TEMP/polygraph-final/generated.xlsx"
+          node tests/integration/final-browser.mjs
+      - name: Independent Excel reader and no retained scratch
+        run: |
+          python - <<'PY'
+          from openpyxl import load_workbook
+          import os
+          p=os.path.join(os.environ["RUNNER_TEMP"],"polygraph-final/generated.xlsx")
+          b=load_workbook(p,read_only=True,data_only=False)
+          try:
+              rows=list(b.active.values)
+              assert len(rows)==34
+              assert any("000900001" in r for r in rows[1:])
+          finally:b.close()
+          os.unlink(p)
+          print("FINAL_INDEPENDENT_XLSX_OK")
+          PY
+          sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM storage_objects' | grep -qx 0
+      - name: Stop project writers and independently verify allocated bytes
+        run: |
+          sudo systemctl stop polygraph-backup.timer polygraph-updater.timer polygraph-storage-guard.timer polygraph-storage-watch.service
+          sudo systemctl stop polygraph-backup.service polygraph-updater.service polygraph-storage-guard.service
+          sudo systemctl stop polygraph.service
+          sudo env PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 python3 tests/integration/final-physical-audit.py
+      - name: Stop test services and unmount
+        if: always()
+        run: |
+          sudo systemctl stop polygraph-backup.timer polygraph-updater.timer polygraph-storage-guard.timer polygraph-storage-watch.service polygraph.service || true
+          if mountpoint -q /mnt/polygraph-final; then sudo umount /mnt/polygraph-final; fi
+          rm -rf "$RUNNER_TEMP/polygraph-final"
