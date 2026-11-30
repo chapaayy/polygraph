@@ -59,10 +59,10 @@ wait_poweroff() {
   echo "Guest did not power off";return 1
 }
 boot yes
-guest 'cloud-init status --wait; test "$(lsb_release -rs)" = 24.04; ! command -v docker; sudo mkfs.ext4 -F /dev/vdb; sudo mkdir -p /mnt/polygraph-storage; uuid=$(sudo blkid -s UUID -o value /dev/vdb); echo "UUID=$uuid /mnt/polygraph-storage ext4 defaults,nofail,x-systemd.device-timeout=8s 0 2" | sudo tee -a /etc/fstab; sudo mount /mnt/polygraph-storage; mountpoint -q /mnt/polygraph-storage'
+guest 'set -e; cloud-init status --wait; test "$(lsb_release -rs)" = 24.04; if command -v docker; then echo "Docker was preinstalled"; exit 1; fi; sudo mkfs.ext4 -F /dev/vdb; sudo mkdir -p /mnt/polygraph-storage; uuid=$(sudo blkid -s UUID -o value /dev/vdb); echo "UUID=$uuid /mnt/polygraph-storage ext4 defaults,nofail,x-systemd.device-timeout=8s 0 2" | sudo tee -a /etc/fstab; sudo mount /mnt/polygraph-storage; mountpoint -q /mnt/polygraph-storage'
 scp -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$tmp/key" -P "$port" "$tmp/source.bundle" ci@127.0.0.1:/tmp/source.bundle
 guest 'set -e; git init -b main ~/polygraph; git -C ~/polygraph fetch /tmp/source.bundle HEAD; git -C ~/polygraph checkout -B main FETCH_HEAD; cd ~/polygraph; sudo env DOMAIN=localhost STORAGE_ROOT=/mnt/polygraph-storage REQUIRE_MOUNT=1 bash scripts/install.sh'
-guest 'sudo systemctl is-active --quiet polygraph.service; sudo systemctl is-enabled --quiet polygraph.service; sudo systemctl is-enabled --quiet polygraph-storage-guard.timer; sudo systemctl start polygraph-storage-guard.service; sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -U postgres -d polygraph -v ON_ERROR_STOP=1 -c "CREATE TABLE vm_probe(value text); INSERT INTO vm_probe VALUES (123);"'
+guest 'set -e; sudo systemctl is-active --quiet polygraph.service; sudo systemctl is-enabled --quiet polygraph.service; sudo systemctl is-enabled --quiet polygraph-storage-guard.timer; sudo systemctl start polygraph-storage-guard.service; sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -U postgres -d polygraph -v ON_ERROR_STOP=1 -c "CREATE TABLE vm_probe(value text); INSERT INTO vm_probe VALUES (123);"'
 # Start a real in-flight storage writer; it will be terminated during guest reboot.
 guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -d api python -c "from backend.app.config import storage; from uuid import uuid4; import time; m=storage(); cm=m.open_temp(\"uploads\",uuid4(),1048576); w=cm.__enter__(); w.write(b\"inflight\"*1024); time.sleep(600)"'
 for i in $(seq 1 20); do
@@ -83,20 +83,22 @@ for i in $(seq 1 180); do
   sleep 5
 done
 [[ -n "$new" && "$new" != "$old" ]]
-guest 'for i in $(seq 1 90); do sudo systemctl is-active --quiet polygraph.service && break; sleep 2; done; sudo systemctl is-active --quiet polygraph.service; mountpoint -q /mnt/polygraph-storage'
+guest 'set -e; for i in $(seq 1 90); do sudo systemctl is-active --quiet polygraph.service && break; sleep 2; done; sudo systemctl is-active --quiet polygraph.service; mountpoint -q /mnt/polygraph-storage; sudo systemctl is-enabled --quiet polygraph-storage-guard.timer; sudo systemctl is-active --quiet polygraph-storage-guard.timer; for name in postgres api worker caddy; do id=$(sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml ps -q "$name"); test -n "$id"; test "$(sudo docker inspect -f "{{.State.Health.Status}}" "$id")" = healthy; done; sudo curl --fail --silent --show-error --cacert /mnt/polygraph-storage/infrastructure/caddy/data/caddy/pki/authorities/local/root.crt https://localhost/api/ready | grep -q ready'
 guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -c "SELECT value FROM vm_probe"' | grep -qx 123
 guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -c "SELECT count(*) FROM storage_objects"' | grep -qx 0
-guest 'test -z "$(sudo find /mnt/polygraph-storage/temporary/uploads -type f -print -quit)"'
+guest 'set -e; files=$(sudo find /mnt/polygraph-storage/temporary/uploads -type f -print -quit); test -z "$files"'
+guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T api python -c "from backend.app.config import storage; from uuid import uuid4; m=storage(); cm=m.open_temp(\"uploads\",uuid4(),4096); w=cm.__enter__(); w.write(b\"after reboot\"); cm.__exit__(None,None,None); assert m.delete(w.object)"'
+guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -c "SELECT coalesce(sum(remaining_bytes),0),coalesce(sum(remaining_inodes),0) FROM storage_objects"' | grep -qx '0|0'
 echo STAGE1_VM_REBOOT_RECOVERY_OK
 # Boot the same OS without the required storage disk. No fallback to root FS.
 guest 'sudo poweroff' || true
 wait_poweroff
 boot no
-guest 'for i in $(seq 1 60); do if sudo systemctl is-failed --quiet polygraph.service; then break; fi; sleep 2; done; ! mountpoint -q /mnt/polygraph-storage; ! sudo systemctl is-active --quiet polygraph.service; test -z "$(sudo find /mnt/polygraph-storage -mindepth 1 -print -quit)"; ! sudo docker ps --filter label=com.docker.compose.project=polygraph --format "{{.ID}}" | grep -q .'
+guest 'set -e; for i in $(seq 1 60); do if sudo systemctl is-failed --quiet polygraph.service; then break; fi; sleep 2; done; if mountpoint -q /mnt/polygraph-storage; then echo "unexpected mount"; exit 1; fi; if sudo systemctl is-active --quiet polygraph.service; then echo "unexpected active service"; exit 1; fi; files=$(sudo find /mnt/polygraph-storage -mindepth 1 -print -quit); test -z "$files"; containers=$(sudo docker ps --filter label=com.docker.compose.project=polygraph --format "{{.ID}}"); test -z "$containers"; sudo systemctl start polygraph-storage-guard.service; sudo python3 -c "import json; s=json.load(open(\"/run/polygraph-host/guard.json\")); assert s[\"allowed\"] is False"; echo "no root fallback verified"'
 echo STAGE1_VM_MISSING_MOUNT_OK
 guest 'sudo poweroff' || true
 wait_poweroff
 boot yes
-guest 'for i in $(seq 1 90); do sudo systemctl is-active --quiet polygraph.service && break; sleep 2; done; sudo systemctl is-active --quiet polygraph.service; mountpoint -q /mnt/polygraph-storage'
+guest 'set -e; for i in $(seq 1 90); do sudo systemctl is-active --quiet polygraph.service && break; sleep 2; done; sudo systemctl is-active --quiet polygraph.service; mountpoint -q /mnt/polygraph-storage; sudo systemctl is-enabled --quiet polygraph-storage-guard.timer; sudo systemctl is-active --quiet polygraph-storage-guard.timer; for name in postgres api worker caddy; do id=$(sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml ps -q "$name"); test -n "$id"; test "$(sudo docker inspect -f "{{.State.Health.Status}}" "$id")" = healthy; done; sudo curl --fail --silent --show-error --cacert /mnt/polygraph-storage/infrastructure/caddy/data/caddy/pki/authorities/local/root.crt https://localhost/api/ready | grep -q ready'
 guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -c "SELECT value FROM vm_probe"' | grep -qx 123
 echo STAGE1_CLEAN_UBUNTU_VM_OK
