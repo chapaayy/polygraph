@@ -244,14 +244,19 @@ class StorageManager:
                             rows=conn.execute("SELECT id,device,inode,logical_bytes,allocated_bytes,state FROM storage_objects WHERE category=%s",(category,)).fetchall()
                         known={str(r["id"]):r for r in rows}
                         seen=set()
-                        unknown=missing=changed=logical=allocated=0
+                        unknown=missing=changed=logical=allocated=unknown_allocated=registered_allocated=excluded=0
                         examples=[]
                         inode_set=set()
                         with os.scandir(directory) as entries:
                             for index,entry in enumerate(entries):
                                 if index>=10000:
                                     raise UnsafeStorage("reconciliation entry limit")
-                                s=entry.stat(follow_symlinks=False)
+                                child=os.open(entry.name,os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=directory)
+                                try:
+                                    s=os.fstat(child)
+                                    if _mount_id(child)!=_mount_id(directory) or s.st_dev!=os.fstat(directory).st_dev:
+                                        excluded+=1;continue
+                                finally:os.close(child)
                                 key=(s.st_dev,s.st_ino)
                                 if key not in inode_set:
                                     inode_set.add(key)
@@ -260,16 +265,21 @@ class StorageManager:
                                 row=known.get(entry.name)
                                 if row is None:
                                     unknown+=1
+                                    unknown_allocated+=s.st_blocks*512
                                     if len(examples)<10: examples.append("unknown")
                                 else:
                                     seen.add(entry.name)
+                                    registered_allocated+=row["allocated_bytes"]
                                     if (not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or
                                         (s.st_dev,s.st_ino,s.st_size,s.st_blocks*512)!=(row["device"],row["inode"],row["logical_bytes"],row["allocated_bytes"])):
                                         changed+=1
                                         if len(examples)<10: examples.append("changed:"+entry.name)
                         missing=len(known.keys()-seen)
-                        report[category]={"status":"measured","logical":logical,"allocated":allocated,
-                                          "unknown":unknown,"missing":missing,"changed":changed,"examples":examples}
+                        expected=sum(r["allocated_bytes"] for r in rows)
+                        report[category]={"status":"incomplete" if excluded else "measured","logical":logical,"allocated":allocated,
+                                          "unknown":unknown,"missing":missing,"changed":changed,"examples":examples,
+                                          "unknown_allocated":unknown_allocated,"registry_allocated":expected,"excluded_mounts":excluded,
+                                          "unexplained":None if excluded else allocated-expected}
                 except BlockingIOError:
                     report[category]={"status":"busy"}
                 except (OSError,UnsafeStorage) as exc:

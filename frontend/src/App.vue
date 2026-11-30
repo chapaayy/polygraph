@@ -4,9 +4,10 @@ import ImportPanel from './ImportPanel.vue'
 import ProductionPanel from './ProductionPanel.vue'
 import AccountsPanel from './AccountsPanel.vue'
 import RulesPanel from './RulesPanel.vue'
+import StoragePanel from './StoragePanel.vue'
 type Session={authenticated:boolean,actor:string,display_name:string,role:string,permissions:string[]}
 const username=ref(''),password=ref(''), session=ref<Session|null>(null),loading=ref(true),error=ref(''),busy=ref(false)
-const tab=ref('production'),state=ref(''),storage=ref<Record<string,unknown>|null>(null)
+const tab=ref('production')
 const authenticated=computed(()=>!!session.value)
 const permits=(p:string)=>session.value?.permissions.includes(p)??false
 async function check(){
@@ -16,13 +17,6 @@ async function check(){
     else session.value=null
   }catch{error.value='Сервис недоступен'}finally{loading.value=false}
 }
-async function refresh(){
-  state.value='Проверка…'
-  try{
-    const r=await fetch('/api/ready');state.value=r.ok?'Система доступна':'Система временно недоступна'
-    const s=await fetch('/api/storage');storage.value=s.ok?await s.json():null
-  }catch{state.value='Связь с сервером потеряна';storage.value=null}
-}
 async function login(){
   busy.value=true;error.value=''
   try{
@@ -31,10 +25,10 @@ async function login(){
   }catch{error.value='Сервис недоступен'}finally{password.value='';busy.value=false}
 }
 async function logout(){
-  try{const r=await fetch('/api/logout',{method:'POST'});if(r.ok){session.value=null;storage.value=null}}
+  try{const r=await fetch('/api/logout',{method:'POST'});if(r.ok){session.value=null}}
   catch{error.value='Не удалось выйти'}
 }
-function switchTab(t:string){tab.value=t;if(t==='system')void refresh()}
+function switchTab(t:string){tab.value=t}
 onMounted(check)
 </script>
 <template>
@@ -43,7 +37,7 @@ onMounted(check)
     <button v-if="permits('import')" @click="switchTab('import')" :aria-pressed="tab==='import'">Импорт</button>
     <button v-if="permits('admin')" @click="switchTab('accounts')" :aria-pressed="tab==='accounts'">Сотрудники</button>
     <button v-if="permits('admin')" @click="switchTab('rules')" :aria-pressed="tab==='rules'">Правила обработки</button>
-    <button v-if="permits('admin')" @click="switchTab('system')" :aria-pressed="tab==='system'">Система</button>
+    <button v-if="permits('admin')" @click="switchTab('system')" :aria-pressed="tab==='system'">Хранилище</button>
   </nav><div v-if="session" class="user"><span>{{session.display_name}}</span><button @click="logout">Выйти</button></div></header>
   <main>
     <p v-if="loading">Загрузка…</p>
@@ -57,9 +51,7 @@ onMounted(check)
       <ImportPanel v-else-if="tab==='import'&&permits('import')" :actor="session.actor" :can-manage-sources="permits('admin')"/>
       <AccountsPanel v-else-if="tab==='accounts'&&permits('admin')"/>
       <RulesPanel v-else-if="tab==='rules'&&permits('admin')"/>
-      <section v-else-if="tab==='system'&&permits('admin')"><h1>Состояние системы</h1><p role="status">{{state}}</p><button @click="refresh">Обновить показатели</button>
-        <p v-if="!storage">Показатели пока недоступны.</p><details v-else><summary>Диагностика хранилища</summary><pre>{{storage}}</pre></details>
-      </section>
+      <StoragePanel v-else-if="tab==='system'&&permits('admin')"/>
     </template>
     <p v-if="error" role="alert">{{error}}</p>
   </main>
