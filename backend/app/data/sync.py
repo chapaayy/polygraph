@@ -10,7 +10,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from .codec import canonical, digest, prepare, text, MAX_ROWS, MAX_PAYLOAD
-from .normalize import normalize, RULE
+from .normalize import normalize, RULE, observed_fields
 from .snapshots import SnapshotStore,uuid,checksum
 from .projection import ProjectionStore
 from .write import admitted
@@ -29,9 +29,7 @@ def raw_multiset(schema,rows):
     return canonical(schema),sorted((s,canonical(v)) for s,r,v in rows)
 
 def old_fields(layout,sheet,cells):
-    columns=layout["sheets"][sheet-1]["columns"]
-    return {heading(c["header"]):cells[i] for i,c in enumerate(columns)
-            if heading(c["header"]) in HEADERS and heading(c["header"]) not in ("Номер","Заявка")}
+    return observed_fields(layout,sheet,cells)
 
 def changed_fields(before,after):
     keys=set().union(*(x.keys() for x in before+after))
@@ -121,6 +119,8 @@ class SyncStore:
 
         diff={"new":[],"changed":[],"unchanged":[],"returned":[],"missing":[]}
         changes={}
+        details={}
+        detail_bytes=0
         plans={}
         local_revisions={}
         for key,p in products.items():
@@ -132,6 +132,16 @@ class SyncStore:
                 if grouped(before)!=grouped(p["observations"]):
                     diff["changed"].append(key)
                     changes[key]=changed_fields(before,p["observations"])
+                    if not changes[key]: changes[key]=["Сочетание наблюдений"]
+                    delta={}
+                    for field in changes[key]:
+                        b=[x.get(field) for x in before]
+                        a=[x.get(field) for x in p["observations"]]
+                        entry={"before":b,"after":a}
+                        size=len(canonical(entry))
+                        if field!="Сочетание наблюдений" and size<=16384 and detail_bytes+size<=512*1024:
+                            delta[field]=entry;detail_bytes+=size
+                    if delta: details[key]=delta
                 elif previous["presence"]=="present": diff["unchanged"].append(key)
             local=global_ids.get(key)
             local_revisions[key]={"product":str(local["id"]) if local else None,"revision":local["local_revision"] if local else 0}
@@ -155,7 +165,7 @@ class SyncStore:
                  "rows":len(parsed.rows),"observations":len(normalized["mappings"]),
                  "products":len(products),"orders":len({p["order"] for p in products.values()}),
                  "potential_duplicate_rows":normalized["potential_duplicate_rows"],
-                 "requires_shrink_confirmation":shrink,"plans":plans,"changes":changes,"diff":diff}
+                 "requires_shrink_confirmation":shrink,"plans":plans,"changes":changes,"details":details,"diff":diff}
         return summary,current,old,global_ids
 
     def preview(self,parsed,*,source,scope,source_at,coverage,filename,actor,source_version=None):

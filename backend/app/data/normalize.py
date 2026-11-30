@@ -56,6 +56,18 @@ def plan_proposal(cell,reference):
             candidates.extend(d.isoformat() for d in dates if abs((d-reference).days)==distance)
     return {"kind":"proposal","candidates":sorted(set(candidates))} if candidates else {"kind":"unresolved","reason":"invalid_day_month"}
 
+def observed_fields(layout,sheet,cells):
+    columns=layout["sheets"][sheet-1]["columns"]
+    result={}
+    for i,c in enumerate(columns):
+        label=heading(c["header"])
+        if i==0 or label in ("Номер","Заявка"): continue
+        key=label if label in HEADERS else f"Доп. столбец {c['index']}: {label or 'без заголовка'}"
+        # Styles are raw facts but not production changes.
+        v={k:x for k,x in cells[i].items() if k not in ("number_format","excel_serial")}
+        result[key]=v
+    return result
+
 def normalize(parsed,reference):
     if type(reference) is not date: raise ValueError("confirmed local source date required")
     maps={};products={};errors=[];duplicates=Counter();mapped=[]
@@ -88,7 +100,7 @@ def normalize(parsed,reference):
         current=products.setdefault(number,{"order":order,"plan":proposal,"observations":[]})
         if current["order"]!=order: error(sheet,row,"product_order_conflict")
         if current["plan"]!=proposal: error(sheet,row,"product_plan_conflict")
-        current["observations"].append(fields)
+        current["observations"].append(observed_fields(parsed.schema,sheet,values))
         duplicates[(sheet,canonical(values))]+=1
         mapped.append(obs)
     return {"mappings":mapped,"products":products,"errors":errors,

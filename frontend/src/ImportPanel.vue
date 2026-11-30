@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import {ref,onMounted,onUnmounted,computed} from 'vue'
 type Source={source_id:string,scope_id:string,name:string,scope_key:string,source_at:string|null}
-type Job={id:string,filename:string,state:string,source_at:string,coverage:string,error_code:string|null,cleanup_pending:boolean,created_at:string,revision:number|null}
+type Job={id:string,filename:string,state:string,source_at:string,coverage:string,error_code:string|null,cleanup_pending:boolean,created_at:string,revision:number|null,summary?:{rows:number,products:number,observations:number,counts:Record<string,number>}}
 type Proposal={kind:string,date?:string,note?:string,candidates?:string[],reason?:string}
 type Plan={proposal:Proposal,initial:boolean,local_plan:{kind:string,date:string|null,note:string|null}|null}
-type Preview={token:string,status:string,errors:{code:string,sheet?:number,row?:number,product?:string}[],counts:Record<string,number>,rows:number,orders:number,products:number,observations:number,potential_duplicate_rows:number,requires_shrink_confirmation:boolean,plans:Record<string,Plan>,changes:Record<string,string[]>,diff:Record<string,string[]>}
+type Preview={token:string,status:string,errors:{code:string,sheet?:number,row?:number,product?:string}[],counts:Record<string,number>,rows:number,orders:number,products:number,observations:number,potential_duplicate_rows:number,requires_shrink_confirmation:boolean,plans:Record<string,Plan>,changes:Record<string,string[]>,details:Record<string,Record<string,{before:unknown[],after:unknown[]}>>,diff:Record<string,string[]>}
 const sources=ref<Source[]>([]), history=ref<Job[]>([]), active=ref<Job|null>(null), preview=ref<Preview|null>(null)
 const scope=ref(''), name=ref(''), scopeName=ref('Основная выгрузка'), sourceAt=ref(''), version=ref(''), coverage=ref('unknown')
 const selected=ref<File|null>(null), error=ref(''), busy=ref(false), shrink=ref(false), choices=ref<Record<string,string>>({})
@@ -15,6 +15,12 @@ const labels:Record<string,string>={uploading:'Загрузка',queued:'В оч
 const diffs:Record<string,string>={new:'Новые',changed:'Изменились',unchanged:'Без изменений',returned:'Вернулись',missing:'Нет в полной выгрузке'}
 const codes:Record<string,string>={preview_changed:'Данные изменились. Откройте свежий предпросмотр.',older:'Выгрузка старше принятой.',version_conflict:'Конфликт версии выгрузки.',import_busy:'Обработка занята. Повторите действие.',invalid_or_unsupported_xlsx:'Некорректная или неподдерживаемая книга Excel.',insufficient_storage:'Недостаточно места.',critical_mapping_conflict:'Конфликт исходных данных.',queue_full:'Очередь заполнена.',preview_expired:'Истёк срок предпросмотра.',upload_aborted:'Загрузка прервана.',confirm_plan_year:'Подтвердите неполные даты.',confirm_empty_or_shrunk:'Подтвердите уменьшение полной выгрузки.'}
 function explain(code:string){return codes[code]||code}
+function valueLabel(value:unknown):string{
+  if(value===null||typeof value!=='object')return value===null?'—':String(value)
+  const v=value as {kind?:string,value?:unknown,expression?:string}
+  return v.value!==undefined?String(v.value):v.expression||'—'
+}
+function valuesLabel(values:unknown[]){return values.map(valueLabel).join(' · ')}
 async function api<T>(path:string,method='GET',body?:unknown):Promise<T>{
   const r=await fetch('/api/imports'+path,{method,headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})
   if(!r.ok){const v=await r.json().catch(()=>({detail:'HTTP '+r.status}));throw Error(typeof v.detail==='string'?explain(v.detail):'Проверьте параметры')}
@@ -96,7 +102,7 @@ onUnmounted(()=>{alive=false;if(timer)clearInterval(timer);uploadRequest?.abort(
       <template v-if="preview">
         <p>Строк: {{preview.rows}} · Заявок: {{preview.orders}} · Продукции: {{preview.products}} · Наблюдений: {{preview.observations}} · Возможных дублей: {{preview.potential_duplicate_rows}}</p>
         <p v-if="preview.status!=='apply'" role="status">{{preview.status==='noop'?'Совпадает с принятой выгрузкой':explain(preview.status)}}</p>
-        <details v-for="(n,k) in preview.counts" :key="k"><summary>{{diffs[String(k)]||k}}: {{n}}</summary><ul class="compact"><li v-for="id in preview.diff[String(k)]" :key="id">{{id}} <span v-if="preview.changes[id]">— {{preview.changes[id].join(', ')}}</span></li></ul></details>
+        <details v-for="(n,k) in preview.counts" :key="k"><summary>{{diffs[String(k)]||k}}: {{n}}</summary><ul class="compact"><li v-for="id in preview.diff[String(k)]" :key="id">{{id}} <span v-if="preview.changes[id]">— {{preview.changes[id].join(', ')}}</span><details v-if="preview.details[id]"><summary>Значения до / после</summary><table><tbody><tr v-for="(d,field) in preview.details[id]" :key="field"><th>{{field}}</th><td>{{valuesLabel(d.before)}}</td><td>{{valuesLabel(d.after)}}</td></tr></tbody></table><small>Детали ограничены по объёму; исходные наблюдения сохраняются полностью.</small></details></li></ul></details>
         <ul v-if="preview.errors.length" class="err"><li v-for="(e,i) in preview.errors" :key="i">{{e.code}} {{e.product||''}} {{e.row?'строка '+e.row:''}}</li></ul>
         <details><summary>Предложения ручных сроков</summary><div class="table-wrap"><table><thead><tr><th>Номер</th><th>Из Excel</th><th>Текущий план</th><th>Выбор</th></tr></thead><tbody><tr v-for="(p,k) in preview.plans" :key="k"><td>{{k}}</td><td>{{p.proposal.date||p.proposal.note||p.proposal.candidates?.join(' / ')||p.proposal.reason||'Не задан'}}</td><td>{{p.local_plan?.date||p.local_plan?.note||p.local_plan?.kind||'Новая позиция'}}</td><td><select v-if="p.initial&&p.proposal.kind==='proposal'" v-model="choices[k]"><option value="">Подтвердите</option><option v-for="d in p.proposal.candidates" :key="d">{{d}}</option><option value="skip">Не назначать</option></select><span v-else-if="!p.initial">Сохранить текущий</span></td></tr></tbody></table></div></details>
         <label v-if="preview.requires_shrink_confirmation"><input type="checkbox" v-model="shrink"> Подтверждаю пустую или резко уменьшившуюся полную выгрузку.</label>
@@ -104,7 +110,7 @@ onUnmounted(()=>{alive=false;if(timer)clearInterval(timer);uploadRequest?.abort(
       </template>
     </section>
     <h2>История загрузок</h2><button @click="loadHistory().catch(fail)">Обновить</button>
-    <div class="table-wrap"><table><thead><tr><th>Файл</th><th>Дата выгрузки</th><th>Охват</th><th>Состояние</th><th>Ревизия</th></tr></thead><tbody><tr v-for="j in history" :key="j.id"><td><button class="link" @click="openJob(j.id)">{{j.filename}}</button></td><td>{{localDate(j.source_at)}}</td><td>{{j.coverage}}</td><td>{{labels[j.state]||j.state}}<small v-if="j.error_code"> · {{explain(j.error_code)}}</small></td><td>{{j.revision??'—'}}</td></tr></tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th>Файл</th><th>Дата выгрузки</th><th>Охват</th><th>Состояние</th><th>Строки / позиции</th><th>Ревизия</th></tr></thead><tbody><tr v-for="j in history" :key="j.id"><td><button class="link" @click="openJob(j.id)">{{j.filename}}</button></td><td>{{localDate(j.source_at)}}</td><td>{{j.coverage}}</td><td>{{labels[j.state]||j.state}}<small v-if="j.error_code"> · {{explain(j.error_code)}}</small></td><td>{{j.summary?j.summary.rows+' / '+j.summary.products:'—'}}</td><td>{{j.revision??'—'}}</td></tr></tbody></table></div>
     <p v-if="!history.length">Загрузок пока нет.</p><div class="actions"><button :disabled="offset===0" @click="page(-30)">Назад</button><button :disabled="history.length<30" @click="page(30)">Далее</button></div>
   </section>
 </template>

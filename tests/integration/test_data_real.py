@@ -438,3 +438,23 @@ class RealSync(unittest.TestCase):
         LocalStore(self.manager).set_state(pid,expected_revision=1,actor="employee",plan_kind="cleared")
         with self.assertRaises(StalePreview): self.apply(parsed,view,later)
         self.assertEqual(self.query("SELECT revision FROM scope_current WHERE scope_id=%s",(self.scope,))[0]["revision"],1)
+
+    def test_new_overlap_operation_deadline_changes(self):
+        self.first()
+        changed=[list(v) for v in self.values]
+        changed[0][10]=date(2026,12,8)
+        changed[0][13]="Новая операция"
+        new=list(changed[0]);new[1]="000999999";new[17]="TEST-NEW";new[0]=None
+        changed.append(new)
+        p=self.parsed(changed)
+        view=self.preview(p,self.meta(1))
+        self.assertEqual(view["counts"]["new"],1)
+        self.assertEqual(view["counts"]["changed"],1)
+        k="000900001"
+        self.assertIn("Дата исполнения",view["changes"][k])
+        self.assertIn("Операция",view["changes"][k])
+        self.assertEqual(view["details"][k]["Операция"]["after"][0]["value"],"Новая операция")
+        r=self.apply(p,view,self.meta(1))
+        self.assertEqual(r["revision"],2)
+        self.assertEqual(self.current_product("000999999")["presence"],"present")
+        self.assertEqual(self.event_count(),34)

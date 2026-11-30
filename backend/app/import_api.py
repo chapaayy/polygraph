@@ -33,8 +33,8 @@ def errors():
     except KeyError: raise HTTPException(404,"import_or_upload_not_found") from None
     except (ValueError,TypeError): raise HTTPException(422,"invalid_import_parameters") from None
     except (psycopg.Error,UnsafeStorage): raise HTTPException(503,"import_unavailable") from None
-    except OSError as exc: raise HTTPException(507 if exc.errno in (errno.ENOSPC,errno.EDQUOT) else 503,"storage_write_failed") from None
     except TimeoutError: raise HTTPException(408,"upload_timeout") from None
+    except OSError as exc: raise HTTPException(507 if exc.errno in (errno.ENOSPC,errno.EDQUOT) else 503,"storage_write_failed") from None
 
 @asynccontextmanager
 async def thread_context(cm):

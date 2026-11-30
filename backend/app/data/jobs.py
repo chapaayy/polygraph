@@ -62,7 +62,7 @@ class Jobs:
     def list(self,limit=50,offset=0):
         with self.connect() as conn:
             return conn.execute("""SELECT j.id,j.filename,j.source_id,j.scope_id,j.source_at,j.source_version,j.coverage,
-                j.actor,j.state,j.error_code,j.cleanup_pending,j.created_at,j.updated_at,j.file_digest,
+                j.actor,j.state,j.error_code,j.cleanup_pending,j.created_at,j.updated_at,j.file_digest,j.summary,
                 r.snapshot_id,r.revision,r.outcome
                 FROM import_jobs j LEFT JOIN import_receipts r ON r.attempt_id=j.id
                 ORDER BY j.created_at DESC,j.id DESC LIMIT %s OFFSET %s""",(limit,offset)).fetchall()
@@ -87,6 +87,8 @@ class Jobs:
             with admitted(self.manager,2048,1) as (conn,check):
                 n=conn.execute("SELECT count(*) n FROM import_jobs WHERE state=ANY(%s)",(list(ACTIVE),)).fetchone()["n"]
                 if n>=MAX_ACTIVE: raise Busy("queue_full")
+                recent=conn.execute("SELECT count(*) n FROM import_jobs WHERE created_at>=now()-interval '1 minute'").fetchone()["n"]
+                if recent>=30: raise Busy("import_rate_limit")
                 conn.execute("""INSERT INTO import_jobs(id,source_id,scope_id,actor,filename,source_at,source_version,coverage,state)
                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'uploading')""",
                    (oid,source,scope,actor,filename,source_at,source_version,coverage))
@@ -202,9 +204,10 @@ class Jobs:
                 if row["state"]=="queued":
                     # Validate actual content and mapping before announcing preview.
                     view=self.sync.preview(parsed,**self.meta(row))
+                    summary={k:view[k] for k in ("rows","orders","products","observations","potential_duplicate_rows","counts","status")}
                     with admitted(self.manager,2048,1) as (conn,check):
-                        conn.execute("""UPDATE import_jobs SET state='preview',file_digest=%s,attempts=0,
-                            updated_at=now(),expires_at=now()+interval '1 hour' WHERE id=%s""",(parsed.file_digest,oid))
+                        conn.execute("""UPDATE import_jobs SET state='preview',file_digest=%s,summary=%s,attempts=0,
+                            updated_at=now(),expires_at=now()+interval '1 hour' WHERE id=%s""",(parsed.file_digest,Jsonb(summary),oid))
                     return
                 with self.connect() as conn:
                     confirmation=conn.execute("SELECT * FROM import_confirmations WHERE job_id=%s",(oid,)).fetchone()

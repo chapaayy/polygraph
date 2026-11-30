@@ -39,35 +39,25 @@ def manager(root,identity):
 
 def terminate_before_commit(root,identity,oid,ready):
     jobs=Jobs(manager(root,identity))
-    with jobs.lock(job_key(oid)):
-        with jobs.manager.transaction() as conn:
-            conn.execute("UPDATE import_jobs SET state='applying',attempts=1 WHERE id=%s",(oid,))
-        # Real accepted snapshot transaction, deliberately killed before commit.
-        from backend.app.data.write import admitted
-        from backend.app.data.codec import prepare
-        row=jobs.get(oid);parsed=jobs.read(row)
-        with admitted(jobs.manager,parsed.rows.__len__()*4096,len(parsed.rows)) as (conn,check):
-            jobs.sync.snapshots._accept_prepared(conn,check,source=row["source_id"],scope=row["scope_id"],attempt=oid,
-                 filename=row["filename"],file_digest=parsed.file_digest,actor=row["actor"],coverage=row["coverage"],
-                 parser_version="ooxml-1",mapping_version="1",prepared=prepare(parsed.schema,parsed.rows),
-                 source_version=row["source_version"],source_at=row["source_at"])
-            ready.send("before_commit")
-            time.sleep(60)
+    original=jobs.sync.projections._build
+    def pause(*args,**kw):
+        result=original(*args,**kw)
+        ready.send("before_commit")
+        time.sleep(60)
+        return result
+    jobs.sync.projections._build=pause
+    jobs._process(oid)
 
 def terminate_after_commit(root,identity,oid,ready):
     jobs=Jobs(manager(root,identity))
-    with jobs.lock(job_key(oid)):
-        with jobs.manager.transaction() as conn:
-            conn.execute("UPDATE import_jobs SET state='applying',attempts=1 WHERE id=%s",(oid,))
-        row=jobs.get(oid)
-        parsed=jobs.read(row)
-        with jobs.connect() as conn:
-            c=conn.execute("SELECT * FROM import_confirmations WHERE job_id=%s",(oid,)).fetchone()
-        result=jobs.sync.apply(parsed,**jobs.meta(row),attempt=oid,token=c["token"],
-                               allow_shrink=c["allow_shrink"],plan_choices=c["choices"])
-        assert result["outcome"]=="applied"
+    original=jobs.terminal
+    def pause(*args,**kw):
+        assert args[1]=="applied"
         ready.send("after_commit")
         time.sleep(60)
+        return original(*args,**kw)
+    jobs.terminal=pause
+    jobs._process(oid)
 
 def terminate_upload(root,identity,meta,ready):
     jobs=Jobs(manager(root,identity))
@@ -233,3 +223,25 @@ class ImportJobs(unittest.TestCase):
         self.request(f"/{stale}/cancel","POST",{})
         self.clean(a);self.clean(b)
         print("IMPORT_RUNTIME_RSS_KIB",resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+
+    def test_interrupted_tcp_upload(self):
+        m=dict(self.meta);m.pop("actor")
+        query=urlencode({k:str(v) for k,v in m.items()})
+        s=socket.create_connection(("127.0.0.1",self.port),timeout=10)
+        try:
+            head=(f"POST /api/imports/upload?{query} HTTP/1.1\r\nHost: localhost\r\n"
+                  f"Origin: {ORIGIN}\r\nCookie: {self.cookie}\r\nContent-Type: application/octet-stream\r\n"
+                  "Content-Length: 4096\r\nConnection: close\r\n\r\n").encode()
+            s.sendall(head+b"partial")
+            oid=None
+            for _ in range(100):
+                rows=self.query("SELECT id FROM import_jobs WHERE scope_id=%s AND state='uploading'",(self.scope,))
+                if rows: oid=rows[0][0];break
+                time.sleep(.02)
+            self.assertIsNotNone(oid)
+        finally: s.close()
+        for _ in range(100):
+            if self.jobs.get(oid)["state"]=="failed" and not self.jobs.get(oid)["cleanup_pending"]: break
+            self.jobs.tick();time.sleep(.02)
+        self.assertEqual(self.jobs.get(oid)["state"],"failed")
+        self.clean(oid)
