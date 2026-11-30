@@ -78,6 +78,7 @@ def publish(snapshot):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--config",required=True)
+    parser.add_argument("--force-details",action="store_true")
     args=parser.parse_args()
     c=read_config(args.config);root=c["STORAGE_ROOT"]
     current={"storage_id":c["STORAGE_ID"],"boot_id":Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
@@ -96,7 +97,7 @@ def main():
             if key in old: current[key]=old[key]
     # Publish fast resource decision before potentially slow diagnostic scans.
     publish(current)
-    if time.monotonic()-current.get("details_monotonic",-1000)>=300:
+    if args.force_details or time.monotonic()-current.get("details_monotonic",-1000)>=300:
         if current.get("error"):
             return
         pgroot=Path(root)/CATEGORIES["postgres"].path

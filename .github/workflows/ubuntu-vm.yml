@@ -1,0 +1,22 @@
+name: Clean Ubuntu VM
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/install.sh'
+      - 'infrastructure/systemd/**'
+      - 'tests/integration/ubuntu-vm.sh'
+      - '.github/workflows/ubuntu-vm.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ubuntu-24-vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Clean VM install, in-flight reboot and absent data disk
+        run: bash tests/integration/ubuntu-vm.sh
