@@ -5,7 +5,9 @@ summed quantities. Missing is presence only. No completion inference.
 """
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
+from datetime import date
+from .policy import CATEGORIES,category_sql
 import psycopg
 from psycopg.rows import dict_row
 from .snapshots import uuid
@@ -81,7 +83,9 @@ class ProductionStore:
                  LEFT JOIN scope_current c ON c.scope_id=sc.id ORDER BY s.name,sc.scope_key LIMIT 500""").fetchall()
 
     def query(self,scope,*,search="",presence="present",plan="all",deadline="all",manager="",client="",
-              operation="",status="",sort="plan",direction="asc",group="none",limit=30,offset=0):
+              operation="",status="",sort="plan",direction="asc",group="none",limit=30,offset=0,
+              categories=(),selected=None,new_from=None,new_to=None,plan_from=None,plan_to=None,deadline_from=None,deadline_to=None,
+              connection=None,samples=True):
         scope=uuid(scope)
         if presence not in ("all","present","absent") or plan not in ("all","today","tomorrow","overdue","none","note") or deadline not in ("all","today","tomorrow","overdue","none"):
             raise ValueError("invalid filters")
@@ -116,12 +120,33 @@ class ProductionStore:
                 op="<" if deadline=="overdue" else "="
                 key="today" if deadline=="overdue" else deadline
                 clauses.append("EXISTS ("+observations("1",f"AND {val} {op} %({key})s")+")")
+        if selected is not None:
+            if type(selected) is not list or len(selected)>1000:raise ValueError("selected limit")
+            args["selected"]=[uuid(x) for x in selected]
+            clauses.append("st.product_id=ANY(%(selected)s::uuid[])")
+        if type(categories) not in (list,tuple) or len(categories)>len(CATEGORIES) or any(x not in CATEGORIES for x in categories):
+            raise ValueError("category")
+        for a,b in (("new_from","new_to"),("plan_from","plan_to"),("deadline_from","deadline_to")):
+            values={"new_from":new_from,"new_to":new_to,"plan_from":plan_from,"plan_to":plan_to,"deadline_from":deadline_from,"deadline_to":deadline_to}
+            for k in (a,b):
+                value=values[k]
+                if value is not None:date.fromisoformat(value)
+                args[k]=value
+            if values[a] and values[b] and values[a]>values[b]:raise ValueError("date range")
+        for key,op in (("plan_from",">="),("plan_to","<=")):
+            if args[key]:clauses.append(f"l.plan_kind='date' AND l.plan_date {op} %({key})s::date")
+        conditions=[f"production_date({value_expr('deadline')}) {op} %({key})s" for key,op in
+                    (("deadline_from",">="),("deadline_to","<=")) if args[key]]
+        if conditions:clauses.append("EXISTS ("+observations("1","AND "+" AND ".join(conditions))+")")
+        if categories:
+            overdue="EXISTS ("+observations("1",f"AND production_date({value_expr('deadline')}) < %(today)s")+")"
+            clauses.append("("+" OR ".join("("+category_sql(k,overdue)+")" for k in categories)+")")
         base="""FROM scope_product_state st JOIN products p ON p.id=st.product_id
             JOIN orders o ON o.id=p.order_id LEFT JOIN product_local_state l ON l.product_id=p.id
             JOIN projection_versions pv ON pv.id=st.last_projection_id
             JOIN source_snapshots snap ON snap.id=pv.snapshot_id JOIN imports imp ON imp.id=snap.import_id
             WHERE """+" AND ".join("("+c+")" for c in clauses)
-        with self.read() as conn:
+        with (self.read() if connection is None else nullcontext(connection)) as conn:
             current=conn.execute("SELECT revision,source_at,coverage FROM scope_current WHERE scope_id=%s",(scope,)).fetchone()
             if not conn.execute("SELECT 1 FROM source_scopes WHERE id=%s",(scope,)).fetchone():raise KeyError("scope_not_found")
             total=conn.execute("SELECT count(*) n "+base,args).fetchone()["n"]
@@ -134,7 +159,7 @@ class ProductionStore:
               LIMIT %(limit)s OFFSET %(offset)s""",args).fetchall()
             byid={r["product_id"]:r for r in rows}
             for row in rows:row["fields"]={};row["operation_count"]=0;row["sample_count"]=0
-            if rows:
+            if rows and samples:
                 # Samples for compact table only. Full exact observations have
                 # a separate paginated detail endpoint. Filters/sort use all.
                 sampled=conn.execute("""WITH ranked AS (
@@ -163,10 +188,10 @@ class ProductionStore:
             return {"scope":scope,"current":current,"total":total,"offset":offset,"limit":limit,"rows":rows,
                     "columns":[{"key":k,"label":v} for k,v in COLUMNS]}
 
-    def observations(self,scope,product,projection=None,offset=0,limit=5):
+    def observations(self,scope,product,projection=None,offset=0,limit=5,connection=None):
         scope,product=uuid(scope),uuid(product)
         if type(limit) is not int or not 1<=limit<=10 or type(offset) is not int or not 0<=offset<=10000:raise ValueError("page")
-        with self.read() as conn:
+        with (self.read() if connection is None else nullcontext(connection)) as conn:
             if projection is None:
                 found=conn.execute("SELECT last_projection_id FROM scope_product_state WHERE scope_id=%s AND product_id=%s",(scope,product)).fetchone()
                 if not found:raise KeyError("product_not_found")
