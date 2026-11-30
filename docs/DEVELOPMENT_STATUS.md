@@ -4,9 +4,9 @@
 
 ## Актуальный статус (имеет приоритет над историческими записями ниже)
 - Этап 0 — принят.
-- Этап 1 — ожидает окончательной приёмки (строгая Ubuntu VM). Runtime ab72937, Storage 13/13 и первая реальная Ubuntu VM 274fdd6 успешны. Строгая VM [46431418371](https://github.com/chapaayy/polygraph/actions/runs/46431418371), job 141891901183 — in_progress. Этап 1 ожидает окончательной приёмки.
+- Этап 1 — принят. Runtime ab72937, Storage 13/13 и обе Ubuntu VM успешны; строгая VM [46431418371](https://github.com/chapaayy/polygraph/actions/runs/46431418371) подтвердила все обязательные маркеры.
 - Этап 2 — принят по своему набору критериев ACCEPTANCE на d66b482: immutable typed raw snapshots, dedup/ordered membership, stable identities, projections, local revision/audit, additive migrations, real PG growth. Fast CI 10/10, Data integration 8/8 + три реальные migration scenarios.
-- Следующий этап: 3 (production XLSX parser, preview and synchronization); открытая обязательная VM приёмка этапа 1 сохраняется отдельно до подтверждения. Не считать проект production-ready.
+- Этап 3 — в работе: production XLSX parser, preview and synchronization. Не считать проект production-ready.
 
 Ниже — исторический журнал реализации, в том числе прежние статусы на момент записи.
 
@@ -129,3 +129,6 @@
 - Stage 2 accepted against ACCEPTANCE: reconstruction types/positions/order/multiplicity, unknown columns, leading zeros, equality beyond hash, no binary XLSX, empty/filled migrations, measured DB/WAL/index growth. No assumption of confirmed business rules. Stage 3 will add bounded production parser (including exact raw numeric lexemes), rejected import attempt diagnostics, source version/coverage/freshness/no-op, preview, synchronization, current projection activation, change events and plan initialization, cleanup; stage 6 explicit rule changes/conflicts/dry-run/activation/revert. Stage 8 full restore/DR; stage 10 final comprehensive test. No production deployment yet.
 - Stage 1: first VM 274fdd6 Success (all 4 markers), final Runtime ab72937 Success (including backup exclusion/guard/offline reset); Строгая VM [46431418371](https://github.com/chapaayy/polygraph/actions/runs/46431418371), job 141891901183 — in_progress. Этап 1 ожидает окончательной приёмки.
 - Contract blob unchanged 13860b23cce72be5dd00c3a38c5419df7b30e6e3. Stage 2 did not change installer, systemd, Docker or guard implementation.
+
+## Закрытие этапа 1 и начало этапа 3
+- Строгая VM 93ad77d [46431418371](https://github.com/chapaayy/polygraph/actions/runs/46431418371), job 141891901183 — Success. Реальный журнал: POLYGRAPH_INSTALL_OK, STAGE1_VM_INFLIGHT_OK, STAGE1_VM_REBOOT_RECOVERY_OK, no root fallback verified, STAGE1_VM_MISSING_MOUNT_OK, STAGE1_CLEAN_UBUNTU_VM_OK. После 93ad77d boot/mount/unit не изменялись, ab72937 отдельно подтвердил device drift и backup/guard. Fast CI efea296 [46436008177](https://github.com/chapaayy/polygraph/actions/runs/46436008177) Success. Закрыты обязательные критерии этапа 1; full host attribution/DR/updater/final release still stages 7–10. Этап 2 принят. Начат этап 3. Не повторять VM и Runtime без изменения соответствующих механизмов.
