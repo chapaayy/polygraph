@@ -76,7 +76,7 @@ def tick(config):
     if manual:operation=str(UUID(request))
     elif state.get("status")=="running" and state.get("schedule_day")==day:operation=state["operation_id"]
     else:operation=str(uuid4())
-    state.update(status="running",origin="manual" if manual else "schedule",operation_id=operation,action=action,started_at=time.time())
+    state.update(status="running",origin="manual" if manual else "schedule",operation_id=operation,action=action,backup_id=uid,actor=r.get("actor") if manual else "scheduler",started_at=time.time())
     if manual:state["request_id"]=request
     else:state["schedule_day"]=day
     persist(c,state)
@@ -98,7 +98,7 @@ def tick(config):
     except Exception:state["guard_refresh"]="unavailable"
     if not manual:state["last_schedule"]=day
     state["finished_at"]=time.time()
-    state["history"]=(state.get("history",[])+[{k:state.get(k) for k in ("operation_id","action","status","error","finished_at","result")}])[-16:]
+    state["history"]=(state.get("history",[])+[{k:state.get(k) for k in ("operation_id","action","status","error","finished_at","result","backup_id","actor","origin")}])[-16:]
     persist(c,state)
 
 def main():

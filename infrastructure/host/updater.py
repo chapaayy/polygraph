@@ -73,7 +73,7 @@ class Updater:
 
     def check_release(self,request=None):
         if self.marker.exists():raise RuntimeError("update recovery required")
-        self.state.update(request_id=request,error=None,operation_id=str(uuid4()),old=None,target=None,writes_opened=False,downtime_started=False,backup=None)
+        self.state.update(request_id=request,error=None,operation_id=str(uuid4()),old=None,target=None,writes_opened=False,downtime_started=False,backup=None,available=None)
         self.phase("checking")
         try:
             self.state["available"]=available(read_config(self.config)["RELEASE_ID"])

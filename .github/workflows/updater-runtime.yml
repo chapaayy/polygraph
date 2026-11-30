@@ -1,0 +1,68 @@
+name: Updater runtime
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infrastructure/host/updater.py'
+      - 'infrastructure/host/release_source.py'
+      - 'backend/app/update_api.py'
+      - 'tests/integration/updater-runtime.py'
+      - '.github/workflows/updater-runtime.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  two-real-releases:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Prepare synthetic workbook and actual release commits
+        run: |
+          python -m pip install --no-cache-dir -r tests/requirements.txt
+          python tests/fixtures/generate_example.py "$RUNNER_TEMP/updater-fixture.xlsx"
+          OLD=c0831a58339f68e92e7e23da1e3e8156a150841f
+          TARGET="$(git rev-parse HEAD)"
+          git merge-base --is-ancestor "$OLD" "$TARGET"
+          git worktree add --detach "$RUNNER_TEMP/polygraph-old" "$OLD"
+          git worktree add --detach "$RUNNER_TEMP/polygraph-failing" "$TARGET"
+          # Genuine failing migration fixture only in a local disposable commit.
+          cat > "$RUNNER_TEMP/polygraph-failing/backend/migrations/versions/0016_failure_fixture.py" <<'PY'
+          from alembic import op
+          revision="0016_failure_fixture"
+          down_revision="0015_backup_control_constraints"
+          branch_labels=None
+          depends_on=None
+          def upgrade():
+              op.execute("SELECT 1/0")
+          def downgrade():
+              raise RuntimeError("fixture")
+          PY
+          git -C "$RUNNER_TEMP/polygraph-failing" add backend/migrations/versions/0016_failure_fixture.py
+          git -C "$RUNNER_TEMP/polygraph-failing" -c user.name=CI -c user.email=ci@example.invalid commit -m 'Synthetic failing migration fixture'
+          FAILING="$(git -C "$RUNNER_TEMP/polygraph-failing" rev-parse HEAD)"
+          # A root-owned local bare mirror for an isolated, pinned fetch.
+          git update-ref refs/heads/ci-failure-fixture "$FAILING"
+          git clone --bare --no-hardlinks . "$RUNNER_TEMP/updater-mirror"
+          sudo chown -R root:root "$RUNNER_TEMP/updater-mirror"
+          echo "TEST_TARGET=$TARGET" >> "$GITHUB_ENV"
+          echo "TEST_FAILING=$FAILING" >> "$GITHUB_ENV"
+      - name: Install original published release
+        run: sudo env DOMAIN=localhost bash "$RUNNER_TEMP/polygraph-old/scripts/install.sh"
+      - name: Actual two releases, low space, SQL failure, SIGKILL recovery and post-write guard
+        run: sudo env PYTHONDONTWRITEBYTECODE=1 python3 tests/integration/updater-runtime.py "file://$RUNNER_TEMP/updater-mirror" "$TEST_TARGET" "$TEST_FAILING" "$RUNNER_TEMP/updater-fixture.xlsx"
+      - name: Safe updater journal diagnostics
+        if: failure()
+        run: |
+          sudo cat /run/polygraph-host/updater-state.json || true
+          sudo systemctl status polygraph.service --no-pager || true
+          sudo journalctl -u polygraph.service -n 40 --no-pager || true
+      - name: Stop only test deployment
+        if: always()
+        run: sudo systemctl stop polygraph-updater.timer polygraph-backup.timer polygraph.service || true

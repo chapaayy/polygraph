@@ -2,7 +2,7 @@
 import {ref,computed,onMounted,onUnmounted} from 'vue'
 type Policy={revision:number,enabled:boolean,hour_utc:number,keep:number}
 type Copy={id:string,created_at:number,bytes:number,sha256:string,verified:boolean,verification_seconds:number,release:string,kind:string}
-type Event={operation_id:string,action:string,status:string,error:string|null,finished_at:number,result:{id?:string,seconds?:number}|null}
+type Event={operation_id:string,action:string,status:string,error:string|null,finished_at:number,backup_id?:string,actor?:string,result:{id?:string,seconds?:number}|null}
 type Data={host:{status:string,request_id?:string,error?:string,history:Event[],finished_at?:number,action?:string},copies:Copy[],inventory_status:string,policy:Policy|null,request:{request_id:string|null,action:string}|null}
 const data=ref<Data|null>(null),draft=ref<Policy|null>(null),dirty=ref(false),busy=ref(false),error=ref(''),notice=ref(''),pending=ref('')
 let timer:ReturnType<typeof setTimeout>|null=null,alive=true,fetching=false
@@ -11,6 +11,7 @@ const fmt=(n:number)=>new Date(n*1000).toLocaleString('ru-RU')
 const size=(n:number)=>(n/1024**2).toLocaleString('ru-RU',{maximumFractionDigits:2})+' MiB'
 const labels:Record<string,string>={idle:'Ожидание',running:'Выполняется',success:'Успешно',failed:'Ошибка',unavailable:'Недоступно'}
 const label=(s:string)=>labels[s]||s
+function lastCheck(id:string){return data.value?.host.history.slice().reverse().find(e=>e.action==='verify'&&(e.backup_id===id||e.result?.id===id))}
 async function api<T>(url:string,method='GET',body?:unknown):Promise<T>{
   const r=await fetch('/api/backups'+url,{method,headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)})
   if(!r.ok)throw Error(r.status===409?'Операция уже выполняется или настройки изменились':r.status===507?'Недостаточно места':'Ошибка '+r.status)
@@ -46,7 +47,7 @@ onMounted(poll);onUnmounted(()=>{alive=false;if(timer)clearTimeout(timer)})
       <p>Состояние службы: <strong>{{label(data.host.status)}}</strong> <span v-if="data.host.error" class="err">{{data.host.error}}</span></p>
       <p v-if="data.inventory_status!=='available'" class="err">Список копий недоступен. Это не означает, что копий нет.</p>
       <div v-else class="table-wrap"><table><thead><tr><th>Дата</th><th>Размер</th><th>Релиз</th><th>Проверка</th><th>Действия</th></tr></thead><tbody>
-      <tr v-for="(c,i) in data.copies" :key="c.id"><td>{{fmt(c.created_at)}}<small v-if="i===0">Последняя созданная</small></td><td>{{size(c.bytes)}}</td><td>{{c.release.slice(0,8)}}</td><td>{{c.verified?'Изолированное восстановление успешно':'Не проверено'}}<small>{{c.verification_seconds}} с</small></td><td><button :disabled="busy||running" @click="request('verify',c.id)">Проверить</button> <a :href="'/api/backups/'+c.id+'/download'">Скачать</a><details><summary>SHA-256</summary><code>{{c.sha256}}</code></details></td></tr>
+      <tr v-for="(c,i) in data.copies" :key="c.id"><td>{{fmt(c.created_at)}}<small v-if="i===0">Последняя созданная</small></td><td>{{size(c.bytes)}}</td><td>{{c.release.slice(0,8)}}</td><td>{{c.verified?'Изолированное восстановление успешно':'Не проверено'}}<small>{{c.verification_seconds}} с</small><small v-if="lastCheck(c.id)" :class="{err:lastCheck(c.id)?.status==='failed'}">Повторная проверка: {{label(lastCheck(c.id)!.status)}} · {{fmt(lastCheck(c.id)!.finished_at)}} {{lastCheck(c.id)?.error||''}}</small></td><td><button :disabled="busy||running" @click="request('verify',c.id)">Проверить</button> <a :href="'/api/backups/'+c.id+'/download'">Скачать</a><details><summary>SHA-256</summary><code>{{c.sha256}}</code></details></td></tr>
       </tbody></table><p v-if="!data.copies.length">Полных копий пока нет.</p></div>
       <h2>Расписание и хранение</h2><fieldset v-if="draft" :disabled="busy||running" @input="dirty=true"><label><input v-model="draft.enabled" type="checkbox"> Автоматически каждый день</label><label>Час UTC <input v-model.number="draft.hour_utc" type="number" min="0" max="23"></label><label>Хранить копий <input v-model.number="draft.keep" type="number" min="1" max="3"></label><button :disabled="!dirty" @click="save">Сохранить политику</button></fieldset>
       <p class="muted">Ротация удаляет только известные проверенные архивы после проверки целостности и не удаляет последнюю валидную копию. Предрелизные копии защищены отдельно. Локальная копия на том же диске не защищает от потери VPS; скачивайте архив и храните ключ отдельно.</p>

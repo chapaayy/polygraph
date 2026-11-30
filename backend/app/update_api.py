@@ -28,7 +28,7 @@ def status(manager):
 def queue(manager,action,target,actor):
     h=read_state(manager)
     if h["phase"] not in TERMINAL or h["phase"] in ("forward_required","recovery_required"):raise RevisionConflict("updater_not_idle")
-    if action=="apply" and (not target or not re.fullmatch("[a-f0-9]{40}",target) or target!=h.get("available",{}).get("sha") or not h.get("available",{}).get("update")):raise RevisionConflict("release_not_checked")
+    if action=="apply" and (not target or not re.fullmatch("[a-f0-9]{40}",target) or target!=(h.get("available") or {}).get("sha") or not (h.get("available") or {}).get("update")):raise RevisionConflict("release_not_checked")
     with manager.paths.open(blocking=False) as root,manager.transaction() as conn:
         s=os.fstatvfs(root)
         if s.f_bavail*(s.f_frsize or s.f_bsize)<16*MIB or s.f_favail<32:raise InsufficientStorage("update mailbox headroom")
