@@ -29,3 +29,5 @@
 ## Продолжение этапа 1
 - Fast CI e9549c8: [46426151009](https://github.com/chapaayy/polygraph/actions/runs/46426151009), job 141873504239, Success. Повтор не нужен.
 - Добавлены catalog.py, paths.py, schema.sql, manager.py: ограниченное файловое API, durable PG intent, advisory lock, root/category flock, bounded writes/fsync, lease, cleanup. Требуется интеграционная проверка на реальной PG и малом FS. Не подключать к бизнес-функциям до приёмки. Не готово: immediate abort cleanup, startup reconciliation и unknown diagnostics, инфраструктурный PG/WAL peak budget, host guard, Compose/auth/install/backup. Реальные тесты добавляются следующим коммитом. Этап 1 открыт.
+
+- Добавлен workflow Storage integration: реальный PostgreSQL 16 и loopback ext4 96 MiB/1024 inode, процессы spawn, SIGKILL между fsync и registry, внешний ENOSPC, inode exhaustion, active lease, missing mount, отказ при недоступной БД, unknown/replaced object и abort cleanup. Тесты должны быть исполнены GitHub Actions; локально PostgreSQL/Docker недоступны. Результат ещё не подтверждён. Исправлен SQL FILTER и закрытие ресурсов при исключении. Этап не принят.

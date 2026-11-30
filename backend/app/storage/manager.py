@@ -4,7 +4,7 @@ Lock order: storage-root flock -> category flock -> PostgreSQL advisory xact.
 Category shared locks cover all live readers/writers; cleanup takes exclusive
 nonblocking locks. No feature can publish an object by looking at its path.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 import errno
 import os
@@ -78,7 +78,7 @@ class StorageManager:
         growth = maximum + OVERHEAD
         with self.transaction() as conn:
             self._capacity(conn, directory, extra=growth, inodes=1)
-            totals = conn.execute("SELECT count(*) AS n, coalesce(sum(max_logical + %s),0) FILTER (WHERE category=%s) AS category_bytes, coalesce(sum(max_logical + %s) FILTER (WHERE category IN ('uploads','import','exports')),0) AS temp FROM storage_objects", (OVERHEAD,category,OVERHEAD)).fetchone()
+            totals = conn.execute("SELECT count(*) AS n, coalesce(sum(max_logical + %s) FILTER (WHERE category=%s),0) AS category_bytes, coalesce(sum(max_logical + %s) FILTER (WHERE category IN ('uploads','import','exports')),0) AS temp FROM storage_objects", (OVERHEAD,category,OVERHEAD)).fetchone()
             if totals["n"] >= MAX_OBJECTS or (totals["category_bytes"] or 0)+growth > c.pool_limit or (c.kind=="temporary" and totals["temp"]+growth>TEMPORARY_POOL):
                 raise InsufficientStorage("category or global temporary budget exhausted")
             conn.execute("INSERT INTO storage_objects(id,category,task_id,device,max_logical,remaining_bytes,remaining_inodes,state,lease_id,expires_at) VALUES (%s,%s,%s,%s,%s,%s,1,'reserved',%s,now()+make_interval(secs=>%s))",
@@ -95,59 +95,71 @@ class StorageManager:
         task_id = UUID(str(task_id))
         oid, lease = uuid4(), uuid4()
         obj = Object(oid, category)
-        with self.paths.open() as root, self.paths.category(root, category) as directory:
-            self._reserve(directory,category,task_id,maximum,oid,lease)
-            fd = None
-            try:
-                # The intent is committed before the file exists.
-                with self.transaction() as conn:
-                    self._capacity(conn,directory)
-                    fd = os.open(object_name(oid), os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC, 0o600, dir_fd=directory)
-                    s = _inspect(fd,directory)
-                    _sync(directory)
-                    conn.execute("UPDATE storage_objects SET state='staging', inode=%s, remaining_inodes=0, updated_at=now() WHERE id=%s", (s.st_ino,oid))
-                writer = Writer(self, directory, fd, obj, lease, maximum)
-                yield writer
-                with self.transaction() as conn:
-                    self._capacity(conn,directory)
-                    _sync(fd)
-                    s = _inspect(fd,directory)
-                    conn.execute("UPDATE storage_objects SET state='committed',logical_bytes=%s,allocated_bytes=%s,remaining_bytes=0,expires_at=now()+make_interval(secs=>%s),updated_at=now() WHERE id=%s AND lease_id=%s AND state='staging'", (s.st_size,s.st_blocks*512,CATEGORIES[category].ttl,oid,lease))
-                writer.closed=True
-            except BaseException:
-                # If PG is down, preserve durable intent; cleanup after recovery.
-                if fd is not None:
-                    os.close(fd)
-                    fd=None
+        failed = False
+        reserved = False
+        try:
+            with self.paths.open() as root, self.paths.category(root, category) as directory:
+                self._reserve(directory,category,task_id,maximum,oid,lease)
+                reserved = True
+                fd = None
                 try:
+                    # The intent is committed before the file exists.
                     with self.transaction() as conn:
-                        conn.execute("UPDATE storage_objects SET state='cleanup_pending',expires_at=now(),updated_at=now(),error_code='write_aborted' WHERE id=%s", (oid,))
+                        self._capacity(conn,directory)
+                        fd = os.open(object_name(oid), os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC, 0o600, dir_fd=directory)
+                        s = _inspect(fd,directory)
+                        _sync(directory)
+                        conn.execute("UPDATE storage_objects SET state='staging', inode=%s, remaining_inodes=0, updated_at=now() WHERE id=%s", (s.st_ino,oid))
+                    writer = Writer(self, directory, fd, obj, lease, maximum)
+                    yield writer
+                    with self.transaction() as conn:
+                        self._capacity(conn,directory)
+                        _sync(fd)
+                        s = _inspect(fd,directory)
+                        conn.execute("UPDATE storage_objects SET state='committed',logical_bytes=%s,allocated_bytes=%s,remaining_bytes=0,expires_at=now()+make_interval(secs=>%s),updated_at=now() WHERE id=%s AND lease_id=%s AND state='staging'", (s.st_size,s.st_blocks*512,CATEGORIES[category].ttl,oid,lease))
+                    writer.closed=True
+                except BaseException:
+                    # If PG is down, preserve durable intent; cleanup after recovery.
+                    if fd is not None:
+                        os.close(fd)
+                        fd=None
+                    try:
+                        with self.transaction() as conn:
+                            conn.execute("UPDATE storage_objects SET state='cleanup_pending',expires_at=now(),updated_at=now(),error_code='write_aborted' WHERE id=%s", (oid,))
+                    except Exception:
+                        pass
+                    raise
+                finally:
+                    if 'writer' in locals():
+                        writer.closed=True
+                    if fd is not None:
+                        os.close(fd)
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            if failed and reserved:
+                try:
+                    self.delete(obj)
                 except Exception:
+                    # Durable intent remains for the periodic/startup recovery.
                     pass
-                raise
-            finally:
-                if fd is not None:
-                    os.close(fd)
         # no cleanup here for committed objects; explicit consumer deletion
 
     @contextmanager
     def lease(self, obj: Object):
-        with self.paths.open() as root, self.paths.category(root,obj.category) as directory:
+        with self.paths.open() as root, self.paths.category(root,obj.category) as directory, ExitStack() as stack:
             with self.transaction() as conn:
                 row=conn.execute("SELECT * FROM storage_objects WHERE id=%s AND category=%s AND state='committed'", (obj.id,obj.category)).fetchone()
                 if not row:
                     raise KeyError("committed object not found")
                 fd=os.open(object_name(obj.id), os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=directory)
-                try:
-                    s=_inspect(fd,directory)
-                    if (s.st_dev,s.st_ino,s.st_size)!=(row["device"],row["inode"],row["logical_bytes"]):
-                        raise UnsafeStorage("object identity changed")
-                    conn.execute("UPDATE storage_objects SET expires_at=now()+make_interval(secs=>%s),updated_at=now() WHERE id=%s",(CATEGORIES[obj.category].ttl,obj.id))
-                except BaseException:
-                    os.close(fd)
-                    raise
-            with os.fdopen(fd,"rb") as stream:
-                yield stream
+                stream=stack.enter_context(os.fdopen(fd,"rb"))
+                s=_inspect(fd,directory)
+                if (s.st_dev,s.st_ino,s.st_size)!=(row["device"],row["inode"],row["logical_bytes"]):
+                    raise UnsafeStorage("object identity changed")
+                conn.execute("UPDATE storage_objects SET expires_at=now()+make_interval(secs=>%s),updated_at=now() WHERE id=%s",(CATEGORIES[obj.category].ttl,obj.id))
+            yield stream
 
     def _remove(self, directory, obj, *, expired_only):
         # Durable deleting intent before unlink. Retry is safe after crash.
