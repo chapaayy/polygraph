@@ -40,7 +40,10 @@ def write(c,uid,value,*,initial=False):
     uid=str(UUID(str(uid)));p=validate(value);root=c["CONFIG_ROOT"]
     fs=filesystem(root);sf=filesystem(c["STORAGE_ROOT"])
     _,old=read(c)
-    if fs.available<reserve_for(fs.total,old)+(PG_OPERATIONAL_HEADROOM if fs.device==sf.device else 0)+MIB or fs.inode_available<max(1024,(fs.inode_total+19)//20)+2:
+    recovery=p["reserve_gib"]<old["reserve_gib"]
+    floor=16*MIB if recovery else reserve_for(fs.total,old)+(PG_OPERATIONAL_HEADROOM if fs.device==sf.device else 0)+MIB
+    inode_floor=32 if recovery else max(1024,(fs.inode_total+19)//20)+2
+    if fs.available<floor or fs.inode_available<inode_floor:
         raise RuntimeError("policy storage reserve")
     data=(f"POLYGRAPH_RESERVE_GIB={p['reserve_gib']}\nPOLYGRAPH_TEMP_POOL_MIB={p['temp_pool_mib']}\n"
           f"POLYGRAPH_LOG_MAX_SIZE={p['log_mib']}m\nPOLYGRAPH_LOG_MAX_FILE={p['log_files']}\nPOLYGRAPH_POLICY_ID={uid}\n").encode("ascii")

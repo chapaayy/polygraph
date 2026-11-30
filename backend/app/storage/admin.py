@@ -65,7 +65,9 @@ def request_refresh(manager):
             from .manager import InsufficientStorage
             raise InsufficientStorage("operational metadata headroom")
         row=conn.execute("SELECT refresh_id,refresh_at,now()-refresh_at<interval '15 seconds' recent FROM storage_control WHERE singleton FOR UPDATE").fetchone()
-        if row["recent"]:return {"id":row["refresh_id"],"reused":True}
+        host=snapshot(manager.paths.identity)
+        pending=row["refresh_id"] and (str(row["refresh_id"])!=host.get("refresh_id") or host.get("refresh_state")=="running")
+        if row["recent"] or pending:return {"id":row["refresh_id"],"reused":True}
         uid=uuid4()
         conn.execute("UPDATE storage_control SET refresh_id=%s,refresh_at=now() WHERE singleton",(uid,))
     return {"id":uid,"reused":False}

@@ -69,7 +69,7 @@ async function poll(){
     if(!dirty.value&&h.policy)draft.value={...h.policy}
     const c=v.registry?.control
     if(!policyId.value&&c?.policy_id&&c.policy_id!==h.policy_id){policyId.value=c.policy_id;if(c.policy_config)draft.value={...c.policy_config};dirty.value=true}
-    if(!refreshId.value&&c?.refresh_id&&(c.refresh_id!==h.refresh_id||h.refresh_state==='running'))refreshId.value=c.refresh_id
+    if(c?.refresh_id&&(c.refresh_id!==h.refresh_id||h.refresh_state==='running'))refreshId.value=c.refresh_id
     if(historyDevice.value===null)historyDevice.value=v.filesystem?.device??filesystems.value[0]?.fs.device??null
     if(policyId.value&&h.policy_id===policyId.value){policyId.value='';dirty.value=false;draft.value={...h.policy!};notice.value='Политика хоста применена'}
     if(refreshId.value&&h.refresh_id===refreshId.value&&['complete','error'].includes(h.refresh_state||'')){

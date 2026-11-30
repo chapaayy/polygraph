@@ -136,18 +136,20 @@ def docker_layers():
     if len(ids)>256 or len(containers)>256:raise RuntimeError("docker inventory bound")
     project=set();other=set();writable=[]
     if containers:
-        raw=json.loads(command(["docker","inspect","--size",*containers],timeout=20))
-        for obj in raw:
-            labels=obj.get("Config",{}).get("Labels") or {}
-            if labels.get("com.docker.compose.project")=="polygraph":
-                project.add(obj["Image"]);writable.append(obj.get("SizeRw"))
-            else:other.add(obj["Image"])
+        raw=command(["docker","inspect","--size","--format",'{{json .Image}}\t{{json (index .Config.Labels "com.docker.compose.project")}}\t{{json .SizeRw}}',*containers],timeout=20)
+        for line in raw.splitlines():
+            image,owner,size=map(json.loads,line.split("\t"))
+            if owner=="polygraph":
+                project.add(image);writable.append(size)
+            else:other.add(image)
     p_layers=set();o_layers=set()
     if ids:
-        for image in json.loads(command(["docker","image","inspect",*ids],timeout=20)):
-            layers=set(image.get("RootFS",{}).get("Layers") or [])
-            if image["Id"] in project:p_layers.update(layers)
-            if image["Id"] not in project or image["Id"] in other:o_layers.update(layers)
+        raw=command(["docker","image","inspect","--format","{{json .Id}}\t{{json .RootFS.Layers}}",*ids],timeout=20)
+        for line in raw.splitlines():
+            image,layer_ids=map(json.loads,line.split("\t"))
+            layers=set(layer_ids or [])
+            if image in project:p_layers.update(layers)
+            if image not in project or image in other:o_layers.update(layers)
     return {"project_layer_ids":len(p_layers),"shared_layer_ids":len(p_layers&o_layers),
             "project_only_referenced_layer_ids":len(p_layers-o_layers),"other_layer_ids":len(o_layers),
             "project_writable_logical_sizes":writable,
