@@ -135,6 +135,9 @@ def run(config,action,backup_id=None):
         # Fail closed on unknown entries; retention is explicit, never delete verified copies here.
         existing=[]
         for p in directory.iterdir():
+            if p.name=='full':
+                # Stage8 encrypted copies have their own bounded pool and retention.
+                continue
             UUID(p.name)
             existing.append(validate_backup(p))
         if len(existing)>=MAX_BACKUPS or sum(p.stat().st_size for p in existing)+MAX_DUMP>MAX_LOCAL:
