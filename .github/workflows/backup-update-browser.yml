@@ -1,0 +1,39 @@
+name: Backup and updater browser
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/integration/backup-update-browser.mjs'
+      - '.github/workflows/backup-update-browser.yml'
+      - 'frontend/src/BackupPanel.vue'
+      - 'frontend/src/UpdatePanel.vue'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install disposable deployment
+        run: sudo env DOMAIN=localhost bash scripts/install.sh
+      - name: Verify actual HTTPS
+        run: sudo curl --fail --silent --show-error --cacert /opt/print/storage/infrastructure/caddy/data/caddy/pki/authorities/local/root.crt https://localhost/api/ready | grep -q ready
+      - name: Prepare real Chromium
+        working-directory: frontend
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.52.0
+          npx playwright install --with-deps chromium
+      - name: Browser backup create, encrypted download, verify and real GitHub check
+        run: |
+          export POLYGRAPH_TEST_ADMIN_PASSWORD="$(sudo cat /run/polygraph-bootstrap/initial-admin-password)"
+          node tests/integration/backup-update-browser.mjs
+      - name: Stop test deployment
+        if: always()
+        run: sudo systemctl stop polygraph.service || true

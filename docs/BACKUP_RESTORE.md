@@ -15,3 +15,22 @@ On Ubuntu 24.04, copy the encrypted archive and separately held root-owned 0400 
 Acceptance workflow `Full backup runtime` uses synthetic data and a fresh deployment path on a disposable Ubuntu runner, with the original fixture preserved. No backup/keys are published as artifacts. Full fresh physical server VM recovery remains final combined acceptance.
 
 Actual Full backup runtime 46468389943 (841852c) Success, clean installation recovery 52.538 seconds for synthetic data. Original accepted snapshots, local plan/comment, account auth, rule and policy, TLS verified; temporary rows excluded. Physical separate-machine restore and final combined reboot acceptance remain stage10.
+
+
+## Экспорт копии и ключа владельцем VPS
+
+После первой успешно созданной полной копии ключ находится в `/opt/print/config/backup-recovery.key`. Он необходим для расшифровки всех соответствующих архивов. Скачивание архива через браузер ключ не передаёт.
+
+1. В «Резервные копии» создайте копию, дождитесь результата «Изолированное восстановление успешно», скачайте файл `polygraph-<UUID>.tar.gpg`. Запишите отдельно полный SHA релиза из метаданных копии, её UUID, SHA-256, домен и дату. Сверьте SHA-256 файла на своём компьютере (`sha256sum FILE` на Linux или `Get-FileHash -Algorithm SHA256 FILE` в PowerShell).
+2. Скопируйте ключ на отдельный доверенный носитель или в защищённое хранилище владельца. Если root SSH уже разрешён, пример команды **на своём компьютере**, в закрытой директории на Linux/macOS:
+   ```bash
+   umask 077
+   test ! -e backup-recovery.key && scp root@YOUR_VPS:/opt/print/config/backup-recovery.key ./backup-recovery.key
+   chmod 400 backup-recovery.key
+   test "$(wc -c < backup-recovery.key)" -eq 65
+   ```
+   Не включайте root SSH специально. Для существующего SSH-пользователя с уже настроенным беспарольным sudo на чтение этого файла вместо scp допустимо `(umask 077; set -C; ssh -T USER@YOUR_VPS 'sudo -n cat /opt/print/config/backup-recovery.key' > backup-recovery.key)`; при ошибке не считать полученный файл ключом. Не выводите ключ в терминал, историю, чат, логи или CI. Не перезаписывайте ранее сохранённый ключ.
+3. Храните зашифрованные архивы вне VPS и отдельно от ключа. Потеря ключа означает невозможность расшифровки; не удаляйте серверный ключ, не генерируйте замену вручную. Проверка размера ключа не доказывает соответствие архиву: это подтверждает только реальное изолированное восстановление.
+4. На новом сервере используйте проверенный checkout **именно полного SHA** из метаданных, прежний домен, зашифрованный архив и соответствующий ключ с правами root-only 0400. Команда `restore_clean` выше не предназначена для восстановления поверх рабочего развёртывания. После проверки перенаправляйте трафик только осознанно; автоматический перенос DNS не выполняется.
+
+Без внешнего хранения копии и ключа полный disaster recovery не обеспечен. Отдельная чистая VM ещё не принята; результаты восстановления на одном disposable Ubuntu runner не заменяют эту проверку.
