@@ -35,7 +35,8 @@ jobs:
       - name: Resolve verified PostgreSQL image digest
         run: |
           set -euo pipefail
-          digest="$(docker buildx imagetools inspect postgres:16.9-bookworm | awk '/^Digest:/{print $2; exit}')"
+          manifest="$(docker buildx imagetools inspect postgres:16.9-bookworm)"
+          digest="$(awk '/^Digest:/ && !found {print $2; found=1}' <<< "$manifest")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "PUBLIC_POSTGRES_DIGEST $digest"
       - name: Verify tested build image digests
