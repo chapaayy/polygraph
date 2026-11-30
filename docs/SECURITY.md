@@ -8,3 +8,5 @@ Backend RBAC и защищённые сессии, CSRF, XSS, SQL injection, rat
 - Stage4 actual RBAC/CSRF/XSS/revocation/rate-limit browser acceptance 46453277638 Success. Stage5 export permission granted to admin/planner/importer; viewer read only. Shared presets writable by admin only, personal owned by actor, config only. Export token checked against recomputed content and source revision; no formulas generated. Actual export security and filesystem tests pending.
 
 - Rules inventory and read-only dry-run restricted to admin, POST checks exact origin, shared bounded heavy-operation lock. No arbitrary rule code or SQL, no mutation endpoint until actual atomic apply/rollback tests. Stage6 acceptance remains open.
+
+- Export actual verification: 46456057608 Success, stale preview token rejected, viewer denied, foreign Origin denied, formula-like strings inert in independent OpenPyXL checks, no persistent XLSX. Personal/shared preset ownership tested in actual PG. Slow-client TCP disconnect releases stream lock, concurrent export returns 409. Stage6 RulesPanel read-only and admin permission; write/rollback endpoints not yet enabled.
