@@ -1,0 +1,9 @@
+[Unit]
+Description=Poll backup requests and daily schedule
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=30s
+AccuracySec=5s
+Unit=polygraph-backup.service
+[Install]
+WantedBy=timers.target

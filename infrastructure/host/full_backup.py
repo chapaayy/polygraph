@@ -106,7 +106,7 @@ def digest_tables(config,database):
     for name in names:
         if not re.fullmatch("[a-z_][a-z0-9_]*",name):raise RuntimeError("unexpected table name")
         if name in EXCLUDED:continue
-        sql=f"SELECT md5(to_jsonb(t)::text) FROM public.{name} t ORDER BY 1"
+        sql=f"SELECT encode(sha256(convert_to(to_jsonb(t)::text,'UTF8')),'hex') FROM public.{name} t ORDER BY 1"
         p=subprocess.Popen(["docker","compose","--env-file",config,"exec","-T","postgres","psql","-XAt","-U","postgres","-d",database,"-v","ON_ERROR_STOP=1","-c",sql],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         h=hashlib.sha256();n=0;deadline=time.monotonic()+180
         try:
@@ -253,10 +253,24 @@ def recover(config,directory):
     uid=UUID(intent["id"])
     pg(config,"dropdb","-U","postgres","--if-exists","polygraph_verify_"+uid.hex)
     # Strict staging layout: no unexpected top-level data.
-    if any(x.name not in {"intent.json","database.dump","content.json","bundle.tar","bundle.gpg","verify","manifest.json"} for x in p.iterdir()):raise RuntimeError("unknown backup staging")
+    if any(x.name not in {"intent.json","database.dump","content.json","bundle.tar","bundle.gpg","verify","manifest.json","publish"} for x in p.iterdir()):raise RuntimeError("unknown backup staging")
     remove_tree(p)
 
+def recover_retirement(directory):
+    tomb=directory/".deleting"
+    if not tomb.exists():return
+    secure_dir(tomb)
+    names={x.name for x in tomb.iterdir()}
+    if not names<={"manifest.json","bundle.gpg"}:raise RuntimeError("unknown retirement content")
+    if "bundle.gpg" in names:
+        m=read_json(tomb/"manifest.json")
+        if m["format"]!=FORMAT or checksum(tomb/"bundle.gpg")!=m["sha256"]:raise RuntimeError("retirement integrity")
+        (tomb/"bundle.gpg").unlink()
+    if "manifest.json" in names:(tomb/"manifest.json").unlink()
+    tomb.rmdir();sync_dir(directory)
+
 def retire(directory,keep):
+    recover_retirement(directory)
     copies=inventory(directory)
     # A damaged/unverified copy cannot justify deletion of a good one.
     good=[m for m in copies if m.get("verified") and checksum(directory/m["id"]/"bundle.gpg")==m["sha256"]]
@@ -273,17 +287,24 @@ def retire(directory,keep):
         p.rename(tomb);sync_dir(directory)
         (tomb/"bundle.gpg").unlink();(tomb/"manifest.json").unlink();tomb.rmdir();sync_dir(directory)
 
-def run(config,action,uid=None,keep=3,kind="scheduled"):
+def run(config,action,uid=None,keep=3,kind="scheduled",operation_id=None):
     c=read_config(config);root=c["STORAGE_ROOT"];pol=read_policy(c)[1]
     with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(exclusive=True,blocking=False) as fd:
         validate_tree(fd,root)
         directory=folder(c,kind);secure_dir(directory,0o755)
         recover(config,directory)
-        key=key_file(c,create=action=="create")
+        recover_retirement(directory)
         copies=inventory(directory)
+        if action=="create" and operation_id:
+            existing=next((m for m in copies if m["id"]==backup_id(operation_id)),None)
+            if existing:
+                if checksum(directory/existing["id"]/"bundle.gpg")!=existing["sha256"]:raise RuntimeError("published backup damaged")
+                return existing
         size=dbsize(config)
         if not 0<size<=MAX_DUMP:raise RuntimeError("database backup size bound")
         if action=="create":
+            if kind=="scheduled":
+                retire(directory,keep);copies=inventory(directory)
             if kind=="pre_update" and copies:raise RuntimeError("protected pre-update copy exists")
             if len(copies)>=4 or sum(m["bytes"] for m in copies)+MAX_BUNDLE>MAX_POOL:raise RuntimeError("backup pool full")
         elif action=="verify":
@@ -295,7 +316,9 @@ def run(config,action,uid=None,keep=3,kind="scheduled"):
         # files plus isolated PG heap/index/WAL and filesystem metadata.
         check([(root,PG_OPERATIONAL_HEADROOM+5*MAX_BUNDLE+3*size+128*MIB,8192)],pol)
         def guard(n):check([(root,PG_OPERATIONAL_HEADROOM+n+3*size+128*MIB,4096)],pol)
-        identity=uuid4();pending=directory/".pending";pending.mkdir(mode=0o700)
+        check([(c["CONFIG_ROOT"],MIB,4)],pol)
+        key=key_file(c,create=action=="create")
+        identity=UUID(str(operation_id)) if operation_id else uuid4();pending=directory/".pending";pending.mkdir(mode=0o700)
         write_json(pending/"intent.json",{"format":FORMAT,"id":str(identity)})
         started=time.monotonic();target="polygraph_verify_"+identity.hex
         try:
@@ -322,10 +345,11 @@ def run(config,action,uid=None,keep=3,kind="scheduled"):
             # metadata only. Never expose pending plaintext to the API.
             remove_tree(work)
             for name in ("database.dump","content.json"):(pending/name).unlink()
-            write_json(pending/"manifest.json",result)
-            (pending/"intent.json").unlink()
-            os.chmod(bundle,0o444);os.chmod(pending/"manifest.json",0o444);os.chmod(pending,0o755)
-            pending.rename(directory/str(identity));sync_dir(directory)
+            publication=pending/"publish";publication.mkdir(mode=0o755)
+            bundle.rename(publication/"bundle.gpg")
+            write_json(publication/"manifest.json",result)
+            os.chmod(publication/"bundle.gpg",0o444);os.chmod(publication/"manifest.json",0o444)
+            sync_dir(publication);publication.rename(directory/str(identity));sync_dir(directory)
             if kind=="scheduled":retire(directory,keep)
             return result
         finally:

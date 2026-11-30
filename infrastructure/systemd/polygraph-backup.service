@@ -1,0 +1,13 @@
+[Unit]
+Description=Polygraph encrypted backup and verification
+After=docker.service polygraph.service
+[Service]
+Type=oneshot
+WorkingDirectory=@BASE@/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m infrastructure.host.backup_service --config @CONFIG@
+TimeoutStartSec=1800
+MemoryMax=192M
+TasksMax=32
+UMask=0077
+LimitCORE=0

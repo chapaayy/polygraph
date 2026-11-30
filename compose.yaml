@@ -96,6 +96,38 @@ services:
       postgres: {condition: service_healthy}
   api:
     <<: *app
+    volumes:
+      - type: bind
+        source: /run/polygraph-host
+        target: /run/polygraph-host
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${STORAGE_ROOT}
+        target: /storage
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${STORAGE_ROOT}/temporary/uploads
+        target: /storage/temporary/uploads
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${STORAGE_ROOT}/temporary/import
+        target: /storage/temporary/import
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${STORAGE_ROOT}/temporary/exports
+        target: /storage/temporary/exports
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${STORAGE_ROOT}/app/cache
+        target: /storage/app/cache
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${STORAGE_ROOT}/backups/scheduled/full
+        target: /backup-downloads
+        read_only: true
+        bind: {create_host_path: false}
     restart: "on-failure:5"
     depends_on:
       migrate: {condition: service_completed_successfully}

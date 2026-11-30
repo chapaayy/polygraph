@@ -21,6 +21,10 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2
 fi
+if ! command -v gpg >/dev/null; then
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg
+fi
 systemctl enable --now docker
 # Do not install on top of a competing reverse proxy. Repeat of own service allowed.
 if [[ ! -f "$BASE/config/deployment.env" ]]; then
@@ -57,7 +61,7 @@ if ! docker image inspect "polygraph-api:$SHA" "polygraph-caddy:$SHA" >/dev/null
     docker compose --env-file "$CONFIG" --env-file "$BASE/config/storage-policy.env" build
 fi
 # Independent host guard; /run is tmpfs, no persistent telemetry log.
-for name in polygraph-storage-guard.service polygraph-storage-guard.timer polygraph-storage-watch.service; do
+for name in polygraph-storage-guard.service polygraph-storage-guard.timer polygraph-storage-watch.service polygraph-backup.service polygraph-backup.timer; do
     target="/etc/systemd/system/$name"
     template="$RELEASE/infrastructure/systemd/$name"
     temp="$(mktemp /etc/systemd/system/.polygraph-guard.XXXXXX)"
@@ -104,5 +108,6 @@ fi
 if [[ ! -e "$UNIT" ]]; then mv "$TMPUNIT" "$UNIT"; fi
 systemctl daemon-reload
 systemctl enable --now polygraph.service
+systemctl enable --now polygraph-backup.timer
 docker compose --env-file "$CONFIG" ps
 echo "POLYGRAPH_INSTALL_OK"

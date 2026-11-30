@@ -55,6 +55,9 @@ def main():
         for name in ("db_password","pg_super_password","admin_hash","session_key"):
             if not (config/"secrets"/name).is_file(): raise RuntimeError("existing secret missing")
         if not (config/NAME).exists():write_policy(old,ZERO,DEFAULT,initial=True)
+        for k in ("scheduled","pre_update"):
+            from infrastructure.host.full_backup import secure_dir
+            secure_dir(root/CATEGORIES[k].path/"full",0o755)
         return
     if config.exists() and any(config.iterdir()):
         raise RuntimeError("incomplete existing config; inspect manually")
@@ -75,6 +78,8 @@ def main():
             os.chown(p,10001,10001);os.chmod(p,0o700)
         else:
             os.chmod(p,0o700)
+    for k in ("scheduled","pre_update"):
+        (root/CATEGORIES[k].path/"full").mkdir(mode=0o755)
     # Traversable parents for explicitly mounted managed directories; private children.
     for parent in ("app","temporary"):
         os.chmod(root/parent,0o755)

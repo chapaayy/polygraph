@@ -3,8 +3,6 @@ on:
   push:
     branches: [main]
     paths:
-      - 'scripts/install.sh'
-      - 'infrastructure/systemd/**'
       - 'tests/integration/ubuntu-vm.sh'
       - '.github/workflows/ubuntu-vm.yml'
   workflow_dispatch:
