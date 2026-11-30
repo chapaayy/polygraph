@@ -5,6 +5,7 @@ import time
 import sys
 import os
 from .config import storage
+from .data.jobs import Jobs
 
 stop=threading.Event()
 def shutdown(*_): stop.set()
@@ -13,17 +14,22 @@ def main():
     signal.signal(signal.SIGTERM,shutdown)
     signal.signal(signal.SIGINT,shutdown)
     manager=storage()
+    jobs=Jobs(manager)
     startup=True
+    next_cleanup=0
     while not stop.is_set():
         try:
-            result=manager.cleanup(startup=startup)
-            startup=False
+            if time.monotonic()>=next_cleanup:
+                result=manager.cleanup(startup=startup)
+                startup=False
+                next_cleanup=time.monotonic()+300
+                if result["errors"]: print("cleanup: errors",result["errors"],flush=True)
+            worked=jobs.tick()
             # tmpfs health state, bounded and atomic; no business or secret data.
             with open("/run/polygraph/worker-health.new","w") as f:
                 f.write(str(time.monotonic()))
             os.replace("/run/polygraph/worker-health.new","/run/polygraph/worker-health")
-            if result["errors"]: print("cleanup: errors",result["errors"],flush=True)
-            stop.wait(300)
+            stop.wait(0.5 if worked else 2)
         except Exception as exc:
             print("cleanup unavailable:",type(exc).__name__,flush=True)
             stop.wait(15)

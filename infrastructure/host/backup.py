@@ -144,7 +144,7 @@ def run(config,action,backup_id=None):
         # The child can never write directly to disk beyond this bounded sink.
         proc=subprocess.Popen(["docker","compose","--env-file",config,"exec","-T","postgres",
               "pg_dump","-U","postgres","-d","polygraph","-Fc","--no-owner","--no-acl",
-              "--exclude-table-data=public.storage_objects"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+              "--exclude-table-data=public.storage_objects","--exclude-table-data=public.import_confirmations"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         try:
             total=0
             deadline=time.monotonic()+180
