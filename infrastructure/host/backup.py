@@ -106,6 +106,7 @@ def recover(config,pending):
 
 def run(config,action,backup_id=None):
     c=read_config(config);root=c["STORAGE_ROOT"];policy=read_policy(c)[1]
+    if (Path(c["CONFIG_ROOT"])/"update-in-progress").exists():raise RuntimeError("update maintenance active")
     with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(exclusive=True,blocking=False) as fd:
         validate_tree(fd,root)
         directory=Path(root)/CATEGORIES["scheduled"].path
