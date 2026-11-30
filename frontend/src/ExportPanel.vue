@@ -15,6 +15,7 @@ const filters=[['search','Номер, заявка, клиент'],['manager','�
 const ranges=[['new_from','Новые с'],['new_to','Новые по'],['plan_from','Ручной план с'],['plan_to','Ручной план по'],['deadline_from','Срок 1С с'],['deadline_to','Срок 1С по']]
 const days=[['all','Все'],['today','Сегодня'],['tomorrow','Завтра'],['overdue','Просрочено'],['none','Нет даты']]
 const allFields=computed(()=>Object.entries(opts.value?.columns||{}))
+const canEditPreset=computed(()=>!presetId.value||props.isAdmin||!shared.value)
 const remaining=computed(()=>allFields.value.filter(([k])=>!cfg.value?.columns.some(c=>c.key===k)))
 const selectedCount=computed(()=>cfg.value?.selected?.length??0)
 function clone<T>(v:T):T{return JSON.parse(JSON.stringify(v))}
@@ -39,15 +40,18 @@ async function init(){
 }
 function usePreset(p:Preset){
   cfg.value=clone(p.config)
+  cfg.value.filters={presence:'all',plan:'all',deadline:'all',...cfg.value.filters}
   presetId.value=p.builtin?'':p.id;presetRevision.value=p.revision||0;presetName.value=p.builtin?'':p.name;shared.value=p.shared||false
   void showPreview()
 }
 function move<T>(items:T[],i:number,delta:number){const j=i+delta;if(j<0||j>=items.length)return;const [v]=items.splice(i,1);items.splice(j,0,v)}
+let dragIndex=-1
+function dropColumn(i:number){if(cfg.value&&dragIndex>=0&&dragIndex<cfg.value.columns.length){const [c]=cfg.value.columns.splice(dragIndex,1);cfg.value.columns.splice(i,0,c)}dragIndex=-1}
 function addColumn(key:string){if(!cfg.value||!opts.value||cfg.value.columns.some(c=>c.key===key))return;cfg.value.columns.push({key,label:opts.value.columns[key],width:20,format:'auto'})}
 function allColumns(){for(const [key] of remaining.value)addColumn(key)}
 function addSort(){if(!cfg.value)return;const k=allFields.value.find(([key])=>!cfg.value!.sorts.some(s=>s.key===key))?.[0];if(k)cfg.value.sorts.push({key:k,direction:'asc'})}
 function addGroup(){if(!cfg.value)return;const k=allFields.value.find(([key])=>!cfg.value!.groups.includes(key))?.[0];if(k)cfg.value.groups.push(k)}
-function payload(){const c=clone(cfg.value!);for(const [k,v] of Object.entries(c.filters))if(!v&&k.endsWith('_from')||!v&&k.endsWith('_to'))delete c.filters[k];return c}
+function payload(){const c=clone(cfg.value!);for(const [k,v] of Object.entries(c.filters))if(!v&&(k.endsWith('_from')||k.endsWith('_to')))delete c.filters[k];return c}
 async function showPreview(){
   if(!cfg.value||!cfg.value.columns.length||busy.value)return
   start();preview.value=null
@@ -106,7 +110,7 @@ onUnmounted(()=>request?.abort())
       <fieldset :disabled="busy">
         <legend>Колонки</legend>
         <div class="actions"><button @click="allColumns">Выбрать все</button><button @click="cfg.columns=[]">Снять все</button><select aria-label="Добавить колонку" @change="addColumn(($event.target as HTMLSelectElement).value);($event.target as HTMLSelectElement).value=''"><option value="">Добавить колонку…</option><option v-for="c in remaining" :key="c[0]" :value="c[0]">{{c[1]}}</option></select></div>
-        <div class="columns"><div v-for="(c,i) in cfg.columns" :key="c.key" class="column"><span>{{opts.columns[c.key]||c.key}}</span><input v-model="c.label" :aria-label="'Заголовок '+c.key" maxlength="256" placeholder="Заголовок"><input type="number" v-model.number="c.width" :aria-label="'Ширина '+c.key" min="5" max="100"><select v-model="c.format" :aria-label="'Формат '+c.key"><option value="auto">Авто</option><option value="text">Текст</option><option value="date">Дата</option><option value="number">Число</option></select><button :disabled="i===0" @click="move(cfg.columns,i,-1)" :aria-label="'Выше '+c.key">↑</button><button :disabled="i===cfg.columns.length-1" @click="move(cfg.columns,i,1)" :aria-label="'Ниже '+c.key">↓</button><button @click="cfg.columns.splice(i,1)" :aria-label="'Убрать '+c.key">×</button></div></div>
+        <div class="columns"><div v-for="(c,i) in cfg.columns" :key="c.key" class="column" draggable="true" @dragstart="dragIndex=i" @dragover.prevent @drop.prevent="dropColumn(i)"><span>{{opts.columns[c.key]||c.key}}</span><input v-model="c.label" :aria-label="'Заголовок '+c.key" maxlength="256" placeholder="Заголовок"><input type="number" v-model.number="c.width" :aria-label="'Ширина '+c.key" min="5" max="100"><select v-model="c.format" :aria-label="'Формат '+c.key"><option value="auto">Авто</option><option value="text">Текст</option><option value="date">Дата</option><option value="number">Число</option></select><button :disabled="i===0" @click="move(cfg.columns,i,-1)" :aria-label="'Выше '+c.key">↑</button><button :disabled="i===cfg.columns.length-1" @click="move(cfg.columns,i,1)" :aria-label="'Ниже '+c.key">↓</button><button @click="cfg.columns.splice(i,1)" :aria-label="'Убрать '+c.key">×</button></div></div>
       </fieldset>
       <fieldset :disabled="busy"><legend>Сортировка и группировка</legend>
         <p class="muted">Без дополнительных уровней используется порядок серверной таблицы. Группы сортируются перед остальными уровнями.</p>
@@ -115,7 +119,7 @@ onUnmounted(()=>request?.abort())
         <div v-for="(g,i) in cfg.groups" :key="i" class="actions"><select v-model="cfg.groups[i]" :aria-label="'Группа '+(i+1)"><option v-for="c in allFields" :key="c[0]" :value="c[0]">{{c[1]}}</option></select><button @click="move(cfg.groups,i,-1)" :disabled="i===0">↑</button><button @click="cfg.groups.splice(i,1)">×</button></div>
         <button @click="addGroup" :disabled="cfg.groups.length>=3">Добавить группировку</button>
       </fieldset>
-      <fieldset :disabled="busy"><legend>Шаблон</legend><div class="actions"><input v-model="presetName" maxlength="200" aria-label="Название шаблона" placeholder="Название шаблона"><label v-if="props.isAdmin"><input type="checkbox" v-model="shared"> Общий</label><button @click="savePreset()" :disabled="!presetName.trim()">Сохранить</button><button v-if="presetId" @click="savePreset(true)" :disabled="!presetName.trim()">Сохранить копию</button><button v-if="presetId" @click="removePreset">Удалить шаблон</button></div></fieldset>
+      <fieldset :disabled="busy"><legend>Шаблон</legend><div class="actions"><input v-model="presetName" maxlength="200" aria-label="Название шаблона" placeholder="Название шаблона"><label v-if="props.isAdmin"><input type="checkbox" v-model="shared"> Общий</label><button @click="savePreset()" :disabled="!presetName.trim()||!canEditPreset">Сохранить</button><button v-if="presetId" @click="savePreset(true)" :disabled="!presetName.trim()">Сохранить копию</button><button v-if="presetId&&canEditPreset" @click="removePreset">Удалить шаблон</button></div></fieldset>
       <div class="actions"><button class="primary" :disabled="busy||!cfg.columns.length" @click="showPreview">Предпросмотр</button><button class="primary" :disabled="busy||!preview" @click="download">Скачать XLSX</button></div>
       <section v-if="preview"><h3>Строк: {{preview.total}}</h3><p class="muted">Ревизия {{preview.current.revision??'—'}} · {{preview.policy}}. {{preview.warning}}</p><div class="preview-table"><table><thead><tr><th v-for="c in cfg.columns" :key="c.key">{{c.label}}</th></tr></thead><tbody><tr v-for="r in preview.rows" :key="r.id"><td v-for="c in cfg.columns" :key="c.key">{{display(r.cells[c.key])}}</td></tr></tbody></table></div><small>Первые {{preview.rows.length}} строк. Тиражи не суммируются; для точной связи полей операции выберите единицу «Операция / наблюдение».</small></section>
     </template>

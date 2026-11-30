@@ -1,0 +1,76 @@
+name: Export runtime
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/app/data/export*.py'
+      - 'backend/app/data/xlsx_export.py'
+      - 'backend/app/data/policy.py'
+      - 'backend/app/export_api.py'
+      - 'backend/migrations/versions/0009_export_presets.py'
+      - 'frontend/src/ExportPanel.vue'
+      - 'tests/integration/export-browser.mjs'
+      - 'tests/integration/export-fs-audit.py'
+      - '.github/workflows/export-runtime.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Independent reader and syscall audit
+        run: |
+          python -m pip install --no-cache-dir -r backend/requirements.txt -r tests/requirements.txt
+          command -v strace || sudo apt-get install -y strace
+          mkdir -p "$RUNNER_TEMP/polygraph-export/audit" "$RUNNER_TEMP/polygraph-export/tmp"
+          export PYTHONPATH="$PWD" PYTHONDONTWRITEBYTECODE=1 TMPDIR="$RUNNER_TEMP/polygraph-export/tmp"
+          cd "$RUNNER_TEMP/polygraph-export/audit"
+          strace -f -e trace=%file -o "$RUNNER_TEMP/polygraph-export/syscalls.log" python "$PYTHONPATH/tests/integration/export-fs-audit.py"
+          python - <<'PY'
+          import os,re
+          from pathlib import Path
+          lines=Path(os.environ["RUNNER_TEMP"],"polygraph-export/syscalls.log").read_text().splitlines()
+          writes=[s for s in lines if re.search(r'\b(open|openat|openat2|creat)\(',s) and re.search(r'O_WRONLY|O_RDWR|O_CREAT|O_TMPFILE|O_TRUNC|O_APPEND',s)]
+          assert not writes, writes[:10]
+          print("EXPORT_STRACE_NO_FILE_WRITES_OK")
+          PY
+      - name: Synthetic workbook
+        run: python tests/fixtures/generate_example.py "$RUNNER_TEMP/polygraph-export/synthetic.xlsx"
+      - name: Install test deployment once
+        run: sudo env DOMAIN=localhost bash scripts/install.sh
+      - name: Verify actual HTTPS
+        run: sudo curl --fail --silent --show-error --cacert /opt/print/storage/infrastructure/caddy/data/caddy/pki/authorities/local/root.crt https://localhost/api/ready | grep -q ready
+      - name: Install real browsers
+        working-directory: frontend
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.52.0
+          npx playwright install --with-deps chromium webkit
+      - name: Export browser and actual HTTP
+        run: |
+          export POLYGRAPH_TEST_ADMIN_PASSWORD="$(sudo cat /run/polygraph-bootstrap/initial-admin-password)"
+          export POLYGRAPH_TEST_XLSX="$RUNNER_TEMP/polygraph-export/synthetic.xlsx"
+          node tests/integration/export-browser.mjs
+      - name: Verify no residual files in deployment
+        run: |
+          [[ -z "$(sudo find /opt/print/storage/temporary/uploads /opt/print/storage/temporary/import /opt/print/storage/temporary/exports -type f -print -quit)" ]]
+          sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -XAt -U postgres -d polygraph -c 'SELECT count(*) FROM storage_objects' | grep -qx 0
+          echo EXPORT_RUNTIME_PHYSICAL_CLEANUP_OK
+      - name: Diagnostic output
+        if: failure()
+        run: sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml logs --tail 30 api worker caddy || true
+      - name: Cleanup test deployment
+        if: always()
+        run: |
+          sudo systemctl stop polygraph.service || true
+          rm -rf "$RUNNER_TEMP/polygraph-export"

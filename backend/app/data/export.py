@@ -126,7 +126,7 @@ def catalog(store,scope,conn):
                 if i==0 or label in SOURCE_FIELDS.values() or label in ("Номер","Заявка"):continue
                 if not label:continue
                 result[unknown_key(c["index"],label)]="1С: "+label[:100]+" ["+str(c["index"])+"]"
-                if len(result)>256:raise ExportLimit("too_many_columns")
+                if len(result)>128:raise ExportLimit("too_many_columns")
     return result
 
 def local_cells(row,comment):
