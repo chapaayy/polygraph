@@ -22,8 +22,16 @@ jobs:
         run: python -m pip install --no-cache-dir -r tests/requirements.txt
       - name: Run real host filesystem and synthetic workbook tests
         run: python -m unittest discover -s tests -v
-      - name: Check Ubuntu VM harness syntax
-        run: bash -n tests/integration/ubuntu-vm.sh
+      - name: Check acceptance harness syntax
+        run: |
+          for f in tests/integration/ubuntu-vm.sh tests/integration/final-vm-scenarios.sh tests/integration/final-vm-audit.sh; do bash -n "$f"; done
+          node --check tests/integration/final-browser.mjs
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          for p in ("tests/integration/final-vm-state.py","tests/integration/final-physical-audit.py","infrastructure/host/restore_clean.py"):
+              ast.parse(Path(p).read_text(),filename=p)
+          PY
       - name: Reject tracked Excel and operational paths
         run: |
           python - <<'PY'

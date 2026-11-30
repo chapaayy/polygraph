@@ -1,11 +1,6 @@
 name: Final runtime acceptance
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'tests/integration/final-browser.mjs'
-      - 'tests/integration/final-physical-audit.py'
-      - '.github/workflows/final-runtime.yml'
+  # Hosted loop mount is diagnostic only; final acceptance uses a real guest disk.
   workflow_dispatch:
 permissions:
   contents: read

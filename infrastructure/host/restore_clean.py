@@ -118,8 +118,27 @@ def run(archive,key,base,root,require,source,requested_domain):
             if initial.exists() and not initial.is_symlink():initial.unlink()
             marker.unlink();sync_dir(marker.parent)
     finally:os.chdir(previous)
-    cmd(["systemctl","enable","--now","polygraph.service"],timeout=300)
+    # As with initial installation, enabling a unit is not evidence that
+    # startup succeeded. Check the actual restored deployment before success.
+    cmd(["systemctl","start","polygraph-storage-guard.service"],timeout=90)
+    cmd(["systemctl","enable","polygraph.service"],timeout=60)
+    cmd(["systemctl","start","polygraph.service"],timeout=300)
+    cmd(["systemctl","is-active","--quiet","polygraph.service"])
+    for name in ("postgres","api","worker","caddy"):
+        cid=cmd(compose+["ps","-q",name],capture_output=True,text=True).stdout.strip()
+        if not cid or cmd(["docker","inspect","-f","{{.State.Health.Status}}",cid],capture_output=True,text=True).stdout.strip()!="healthy":
+            raise RuntimeError("restored service unhealthy: "+name)
+    cid=cmd(compose+["ps","-aq","migrate"],capture_output=True,text=True).stdout.strip()
+    if not cid or cmd(["docker","inspect","-f","{{.State.Status}}:{{.State.ExitCode}}",cid],capture_output=True,text=True).stdout.strip()!="exited:0":
+        raise RuntimeError("restored migration failed")
+    curl=["curl","--fail","--silent","--show-error","--max-time","20","--resolve",requested_domain+":443:127.0.0.1"]
+    if requested_domain=="localhost":
+        curl+=["--cacert",str(root/CATEGORIES["caddy"].path/"data/caddy/pki/authorities/local/root.crt")]
+    result=cmd(curl+["https://"+requested_domain+"/api/ready"],capture_output=True,text=True).stdout
+    if json.loads(result).get("status")!="ready":raise RuntimeError("restored HTTPS not ready")
     cmd(["systemctl","enable","--now","polygraph-backup.timer","polygraph-updater.timer"],timeout=60)
+    for name in ("polygraph-backup.timer","polygraph-updater.timer"):
+        cmd(["systemctl","is-active","--quiet",name])
     print("CLEAN_RESTORE_OK",round(time.monotonic()-started,3))
 
 def main():

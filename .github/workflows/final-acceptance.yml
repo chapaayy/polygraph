@@ -1,0 +1,67 @@
+name: Final acceptance
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/final-acceptance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: polygraph-final-acceptance
+  cancel-in-progress: false
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate acceptance scripts before allocating VM
+        run: |
+          set -euo pipefail
+          for f in tests/integration/ubuntu-vm.sh tests/integration/final-vm-scenarios.sh tests/integration/final-vm-audit.sh; do bash -n "$f"; done
+          node --check tests/integration/final-browser.mjs
+          python3 - <<'PY'
+          import ast
+          from pathlib import Path
+          for p in ("tests/integration/final-vm-state.py","tests/integration/final-physical-audit.py","infrastructure/host/restore_clean.py"):
+              ast.parse(Path(p).read_text(),filename=p)
+          PY
+  combined-vm:
+    needs: syntax
+    runs-on: ubuntu-24.04
+    # Two distinct clean Ubuntu installations and multiple actual guest boots.
+    # This is the overall CI budget, not an increase to service health deadlines.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Prepare minimal synthetic fixture
+        run: |
+          python -m pip install --no-cache-dir -r tests/requirements.txt
+          python tests/fixtures/generate_example.py "$RUNNER_TEMP/polygraph-final-synthetic.xlsx"
+      - name: Prepare locked Chromium on the runner
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Clean VM install, actual interrupted update reboot, browser, physical audit and clean second VM restore
+        env:
+          FINAL_ACCEPTANCE: "1"
+        run: |
+          set -euo pipefail
+          export POLYGRAPH_TEST_XLSX="$RUNNER_TEMP/polygraph-final-synthetic.xlsx"
+          bash tests/integration/ubuntu-vm.sh
+      - name: Remove synthetic fixture
+        if: always()
+        run: rm -f "$RUNNER_TEMP/polygraph-final-synthetic.xlsx"

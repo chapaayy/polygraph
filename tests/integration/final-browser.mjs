@@ -10,6 +10,8 @@ try {
   await page.getByRole('button',{name:'Войти',exact:true}).click()
   await page.getByRole('button',{name:'Импорт',exact:true}).click()
   await page.getByRole('heading',{name:'Импорт выгрузки 1С'}).waitFor()
+  const add=page.getByText('Добавить источник',{exact:true})
+  if(await add.isVisible())await add.click()
   await page.getByLabel('Название',{exact:true}).fill('UI test source')
   const sourceResponse=page.waitForResponse(r=>r.url().endsWith('/api/imports/sources')&&r.request().method()==='POST')
   await page.getByRole('button',{name:'Создать',exact:true}).click()

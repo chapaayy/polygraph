@@ -30,7 +30,9 @@ jobs:
           [[ "$(gh api repos/chapaayy/polygraph/commits/main --jq .sha)" = "$CANDIDATE" ]]
           # Missing/failed/skipped/queued checks are hard blockers. No success
           # from an ancestor or a different commit can approve this candidate.
-          for workflow in ci.yml frontend.yml data-integration.yml import-runtime.yml production-browser.yml export-runtime.yml storage-integration.yml storage-admin-runtime.yml runtime-integration.yml backup-full.yml updater-runtime.yml backup-update-browser.yml final-runtime.yml final-acceptance.yml; do
+          # final-acceptance includes the browser + physical ext4 checks on
+          # a real guest, not the failed hosted-runner transient mount.
+          for workflow in ci.yml frontend.yml data-integration.yml import-runtime.yml production-browser.yml export-runtime.yml storage-integration.yml storage-admin-runtime.yml runtime-integration.yml backup-full.yml updater-runtime.yml backup-update-browser.yml final-acceptance.yml; do
             result="$(gh api "repos/chapaayy/polygraph/actions/workflows/$workflow/runs?head_sha=$CANDIDATE&branch=main&per_page=10")"
             id="$(jq -er --arg sha "$CANDIDATE" '.workflow_runs | map(select(.head_sha==$sha and .head_branch=="main" and (.event=="push" or .event=="workflow_dispatch"))) | sort_by(.created_at) | last | select(.status=="completed" and .conclusion=="success") | .id' <<< "$result")"
             echo "PRODUCTION_EVIDENCE $workflow $id $CANDIDATE"
