@@ -61,8 +61,11 @@ req("/updates",status=403,who=viewer)
 req("/updates/apply",{"release":target},409)
 baseline=Path(os.readlink(base/"current")).name
 initial=ids()
+assert pg("SELECT version_num FROM alembic_version")=="0015_backup_control_constraints"
+pg_image=run(["docker","inspect","--format","{{.Config.Image}}",initial["postgres"]],capture_output=True,text=True).stdout.strip()
+assert "@sha256:" in pg_image
 # A foreign container shares a PostgreSQL image but is never stopped/deleted.
-foreign=run(["docker","create","--label","com.docker.compose.project=update-foreign","--tmpfs","/var/lib/postgresql/data","postgres:16.9-bookworm"],capture_output=True,text=True).stdout.strip()
+foreign=run(["docker","create","--label","com.docker.compose.project=update-foreign","--tmpfs","/var/lib/postgresql/data",pg_image],capture_output=True,text=True).stdout.strip()
 journal=base/"storage/system/updater-state.json"
 def updater(sha,crash=False,expect_failure=False):
     # Load actual installed release. The harness injects only the source and,
@@ -99,7 +102,7 @@ try:
     assert s["backup"]
     assert Path(os.readlink(base/"current")).name==baseline
     assert req(query)["rows"][0]["plan_date"]=="2026-12-11"
-    assert pg("SELECT version_num FROM alembic_version")=="0014_update"
+    assert pg("SELECT version_num FROM alembic_version")=="0015_backup_control_constraints"
     print("UPDATE_REAL_SQL_MIGRATION_FAILURE_ROLLBACK_OK",flush=True)
     s=updater(target,crash=True)
     assert s["phase"]=="starting" and not s["writes_opened"]
