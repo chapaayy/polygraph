@@ -51,3 +51,21 @@
 
 - fe3d5a Runtime integration [46429378980](https://github.com/chapaayy/polygraph/actions/runs/46429378980), job 141884737775, Success. Журнал: POLYGRAPH_INSTALL_OK x2, HTTPS_AUTH_OK, BACKUP_VERIFIED, ISOLATED_RESTORE_OK, CONTAINER_STORAGE_OK, PG_GROWTH_MEASURED_OK, HOST_GUARD_WITHOUT_PG_OK, Required mount absent, resource preflight refused (ожидаемые отказы), STAGE1_GUARD_RUNTIME_OK, STAGE1_RUNTIME_SMOKE_OK. Реальный PG outage и рост индекса подтверждены; restart systemd не равен reboot.
 - Clean Ubuntu VM fe3d5a [46429379028](https://github.com/chapaayy/polygraph/actions/runs/46429379028), job 141884738024: FAIL before install. Cloud image checksum OK, guest boot/cloud-init OK, ext4 data disk created/mounted. Причина: shallow checkout не содержит parent d11584c; bundle не может быть получен в пустом guest repository. Исправлено checkout fetch-depth:0, explicit non-shallow check, bundle verify, set -e при guest fetch. Это не ошибка Polygraph runtime, VM acceptance ещё не пройдена. 0a7f7b2 Fast CI Success; Runtime/Storage/VM запущены, не зачтены пока. Новый VM запуск необходим из-за исправленного harness и boot dependency.
+
+## Актуальный срез приёмки этапа 1
+
+Этап 1 НЕ принят. Этап 2 не начат. Код реализации ядра, runtime, начального backup/restore и host guard опубликован. Последний implementation SHA 0a7f7b2; 274fdd6 — исправление VM test harness.
+
+- 274fdd6 Clean Ubuntu VM: [46430005858](https://github.com/chapaayy/polygraph/actions/runs/46430005858) — in_progress.
+- 274fdd6 Fast CI: [46430005678](https://github.com/chapaayy/polygraph/actions/runs/46430005678) — completed/success.
+- 274fdd6 Storage integration: [46430005891](https://github.com/chapaayy/polygraph/actions/runs/46430005891) — completed/success.
+- 0a7f7b2 Clean Ubuntu VM: [46429843062](https://github.com/chapaayy/polygraph/actions/runs/46429843062) — in_progress.
+- 0a7f7b2 Runtime integration: [46429842826](https://github.com/chapaayy/polygraph/actions/runs/46429842826) — in_progress.
+- 0a7f7b2 Storage integration: [46429842861](https://github.com/chapaayy/polygraph/actions/runs/46429842861) — completed/success.
+- 0a7f7b2 Fast CI: [46429842715](https://github.com/chapaayy/polygraph/actions/runs/46429842715) — completed/success.
+- fe3d5a0 Fast CI: [46429378795](https://github.com/chapaayy/polygraph/actions/runs/46429378795) — completed/success.
+- fe3d5a0 Storage integration: [46429378882](https://github.com/chapaayy/polygraph/actions/runs/46429378882) — completed/success.
+- fe3d5a0 Runtime integration: [46429378980](https://github.com/chapaayy/polygraph/actions/runs/46429378980) — completed/success.
+- fe3d5a0 Clean Ubuntu VM: [46429379028](https://github.com/chapaayy/polygraph/actions/runs/46429379028) — completed/failure.
+
+Следующие действия: проверить финальный Runtime 0a7f7b2 и VM 274fdd6; при failure читать реальные логи, исправлять причину, повторять только затронутые испытания. Для VM требуются маркеры STAGE1_VM_INFLIGHT_OK, STAGE1_VM_REBOOT_RECOVERY_OK, STAGE1_VM_MISSING_MOUNT_OK, STAGE1_CLEAN_UBUNTU_VM_OK и успех job. Проверка повторного install/backup в runner уже подтверждена на fe3d5a0, не заменяет clean VM. Отдельно проверить offline reset, отсутствие persistent plaintext bootstrap, host mount/guard boot ordering. До приёмки проверить границы admission с учётом инфраструктурного PG/WAL роста, оставшиеся риски crash recovery и отсутствия жёсткой изоляции от внешних writers. Полная атрибуция Docker/открытых удалённых файлов, исторические метрики, весь DR и updater — этапы 7–10, не объявлены готовыми. Релизные image digests и полный lock transitive deps необходимо закрепить до production. Не ослаблять storage contract.
