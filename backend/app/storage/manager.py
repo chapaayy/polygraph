@@ -44,8 +44,9 @@ class Object:
     category: str
 
 class StorageManager:
-    def __init__(self, dsn, paths: Paths, *, reserve_bytes=None, reserve_inodes=None):
+    def __init__(self, dsn, paths: Paths, *, reserve_bytes=None, reserve_inodes=None, admission_gate=None):
         self.dsn, self.paths = dsn, paths
+        self.admission_gate=admission_gate
         self.reserve_bytes, self.reserve_inodes = reserve_bytes, reserve_inodes
         for v in (reserve_bytes, reserve_inodes):
             if v is not None and (type(v) is not int or v <= 0):
@@ -59,6 +60,8 @@ class StorageManager:
             yield conn
 
     def _capacity(self, conn, fd, *, extra=0, inodes=0):
+        if self.admission_gate is not None:
+            self.admission_gate()
         s = os.fstatvfs(fd)
         unit = s.f_frsize or s.f_bsize
         available = s.f_bavail*unit

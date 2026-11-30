@@ -29,6 +29,11 @@ x-app: &app
   secrets: [db_password,admin_hash,session_key]
   volumes:
     - type: bind
+      source: /run/polygraph-host
+      target: /run/polygraph-host
+      read_only: true
+      bind: {create_host_path: false}
+    - type: bind
       source: ${STORAGE_ROOT:?required}
       target: /storage
       read_only: true

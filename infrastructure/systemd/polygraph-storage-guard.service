@@ -1,0 +1,15 @@
+[Unit]
+Description=Polygraph independent storage measurements
+After=docker.service
+[Service]
+Type=oneshot
+WorkingDirectory=@BASE@/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+RuntimeDirectory=polygraph-host
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -m infrastructure.host.guard --config @CONFIG@
+TimeoutStartSec=45
+MemoryMax=128M
+TasksMax=32
+UMask=0022

@@ -9,6 +9,7 @@ import psycopg
 from .auth import verify_password, issue_token, valid_token
 from .config import dsn, secret, storage
 from .storage.host import filesystem
+from .storage.guard import snapshot
 
 app=FastAPI(title="Polygraph",docs_url=None,redoc_url=None,openapi_url=None)
 COOKIE="__Host-polygraph"
@@ -71,10 +72,13 @@ def session(request:Request):
 @app.get("/api/storage")
 def storage_status(request:Request):
     admin(request)
+    result={"host_guard":snapshot(os.environ["STORAGE_ID"])}
     try:
         m=storage()
         with m.paths.open():
-            fs=filesystem(m.paths.root)
-        return {"filesystem":fs,"categories":m.reconcile()}
+            result["filesystem"]=filesystem(m.paths.root)
+        result["categories"]=m.reconcile()
+        result["registry_status"]="available"
     except Exception:
-        raise HTTPException(503,"Storage measurement unavailable") from None
+        result["registry_status"]="unavailable"
+    return result

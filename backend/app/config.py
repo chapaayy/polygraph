@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from .storage.paths import Paths
 from .storage.manager import StorageManager
+from .storage.guard import require_safe
 
 def secret(name):
     value=Path(os.environ[name]).read_text().strip()
@@ -19,4 +20,5 @@ def dsn():
 def storage():
     return StorageManager(dsn(), Paths(os.environ["STORAGE_ROOT"],
                             identity=os.environ["STORAGE_ID"],
-                            require_mount=True,category_binds=True))
+                            require_mount=True,category_binds=True),
+                            admission_gate=lambda: require_safe(os.environ["STORAGE_ID"]))

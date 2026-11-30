@@ -56,6 +56,21 @@ cd "$RELEASE"
 if ! docker image inspect "polygraph-api:$SHA" "polygraph-caddy:$SHA" >/dev/null 2>&1; then
     docker compose --env-file "$CONFIG" build
 fi
+# Independent host guard; /run is tmpfs, no persistent telemetry log.
+for name in polygraph-storage-guard.service polygraph-storage-guard.timer; do
+    target="/etc/systemd/system/$name"
+    template="$RELEASE/infrastructure/systemd/$name"
+    temp="$(mktemp /etc/systemd/system/.polygraph-guard.XXXXXX)"
+    sed -e "s|@BASE@|$BASE|g" -e "s|@CONFIG@|$CONFIG|g" "$template" > "$temp"
+    chmod 644 "$temp"
+    if [[ -e "$target" ]] && ! cmp -s "$temp" "$target"; then
+        rm -f "$temp"; echo "Existing guard unit differs" >&2; exit 1
+    fi
+    if [[ ! -e "$target" ]]; then mv "$temp" "$target"; else rm -f "$temp"; fi
+done
+systemctl daemon-reload
+systemctl enable --now polygraph-storage-guard.timer
+systemctl start polygraph-storage-guard.service
 UNIT=/etc/systemd/system/polygraph.service
 TMPUNIT="$(mktemp /etc/systemd/system/.polygraph.XXXXXX)"
 trap 'rm -f "$TMPUNIT"' EXIT
@@ -63,7 +78,8 @@ cat > "$TMPUNIT" <<EOF
 [Unit]
 Description=Polygraph
 Requires=docker.service
-After=docker.service network-online.target
+Wants=polygraph-storage-guard.timer
+After=docker.service network-online.target polygraph-storage-guard.service
 Wants=network-online.target
 PartOf=docker.service
 RequiresMountsFor=$STORAGE
