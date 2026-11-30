@@ -259,3 +259,182 @@ class RealData(unittest.TestCase):
         self.assertEqual(h["composition_id"],h2["composition_id"])
         self.assertEqual(ar,br)
         self.assertEqual(self.query("SELECT count(*) n FROM source_row_versions WHERE schema_id=%s",(h["schema_id"],))[0]["n"],4)
+
+
+class RealSync(unittest.TestCase):
+    def setUp(self):
+        import io
+        from backend.app.data.sync import SyncStore
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        identity=str(uuid4())
+        Path(self.tmp.name,".polygraph-storage").write_text(identity)
+        self.manager=StorageManager(DSN,Paths(self.tmp.name,identity=identity),reserve_bytes=MIB,reserve_inodes=10)
+        self.source,self.scope=SnapshotStore(self.manager).create_source("sync "+identity,"default")
+        self.sync=SyncStore(self.manager)
+        f=io.BytesIO()
+        generate(f)
+        w=load_workbook(io.BytesIO(f.getvalue()),read_only=True)
+        try:
+            values=list(w.active.values)
+            self.headers=values[0]
+            self.values=values[1:]
+        finally: w.close()
+        self.initial_at=datetime(2026,11,30,8,tzinfo=timezone.utc)
+
+    def parsed(self,values=None,title="fixture"):
+        import io
+        from openpyxl import Workbook
+        from backend.app.data.xlsx import parse
+        w=Workbook()
+        w.properties.title=title
+        w.active.title="Synthetic"
+        w.active.append(self.headers)
+        for v in self.values if values is None else values: w.active.append(v)
+        stream=io.BytesIO();w.save(stream);stream.seek(0)
+        return parse(stream)
+
+    def meta(self,day=0,coverage="complete"):
+        from datetime import timedelta
+        return dict(source=self.source,scope=self.scope,source_at=self.initial_at+timedelta(days=day),
+                    coverage=coverage,filename="synthetic.xlsx",actor="employee")
+
+    def query(self,sql,params=()):
+        with psycopg.connect(DSN,row_factory=dict_row) as c:
+            return c.execute(sql,params).fetchall()
+
+    def preview(self,parsed,meta=None):
+        return self.sync.preview(parsed,**(meta or self.meta()))
+
+    def apply(self,parsed,view,meta=None,**overrides):
+        choices={k:v["proposal"]["candidates"][0] for k,v in view["plans"].items()
+                 if v["initial"] and v["proposal"]["kind"]=="proposal"}
+        args=dict(attempt=uuid4(),token=view["token"],plan_choices=choices)
+        args.update(overrides)
+        return self.sync.apply(parsed,**(meta or self.meta()),**args)
+
+    def first(self):
+        parsed=self.parsed()
+        view=self.preview(parsed)
+        self.assertEqual(view["errors"],[])
+        self.assertEqual((view["orders"],view["products"],view["observations"]),(21,32,33))
+        self.assertEqual(view["counts"]["new"],32)
+        result=self.apply(parsed,view)
+        self.assertEqual(result["revision"],1)
+        return parsed,result
+
+    def event_count(self):
+        return self.query("""SELECT count(*) n FROM change_events e JOIN projection_versions p
+          ON p.id=e.projection_id WHERE p.scope_id=%s""",(self.scope,))[0]["n"]
+
+    def current_product(self,key):
+        return self.query("""SELECT st.*,p.external_key FROM scope_product_state st
+             JOIN products p ON p.id=st.product_id WHERE st.scope_id=%s AND p.external_key=%s""",(self.scope,key))[0]
+
+    def test_real_xlsx_same_version_and_newer_reorder(self):
+        parsed,result=self.first()
+        self.assertEqual(self.event_count(),32)
+        variant=self.parsed(list(reversed(self.values)),title="different bytes")
+        self.assertNotEqual(parsed.file_digest,variant.file_digest)
+        view=self.preview(variant)
+        self.assertEqual(view["status"],"noop")
+        self.assertEqual(view["counts"]["unchanged"],32)
+        same=self.apply(variant,view)
+        self.assertEqual(same["outcome"],"noop")
+        self.assertEqual(same["snapshot_id"],result["snapshot_id"])
+        self.assertEqual(self.event_count(),32)
+        view=self.preview(variant,self.meta(1))
+        self.assertEqual(view["counts"]["unchanged"],32)
+        newer=self.apply(variant,view,self.meta(1))
+        self.assertEqual(newer["revision"],2)
+        self.assertNotEqual(newer["snapshot_id"],result["snapshot_id"])
+        self.assertEqual(self.event_count(),32)
+        store=SnapshotStore(self.manager)
+        h,rows=store.reconstruct(newer["snapshot_id"])
+        self.assertEqual(rows[0]["cells"][1]["value"],"000900032")
+        old,old_rows=store.reconstruct(result["snapshot_id"])
+        self.assertEqual(old_rows[0]["cells"][1]["value"],"000900001")
+        self.assertEqual(old["content_digest"],h["content_digest"])
+
+    def test_partial_missing_return_and_preserve_local(self):
+        self.first()
+        key="000900001";p=self.current_product(key);pid=p["product_id"]
+        local=LocalStore(self.manager)
+        state=self.query("SELECT revision FROM product_local_state WHERE product_id=%s",(pid,))[0]
+        self.assertEqual(local.set_state(pid,expected_revision=state["revision"],actor="employee",plan_kind="cleared",priority=5),2)
+        local.comment(pid,"employee","keep")
+        partial=self.parsed(self.values[1:2])
+        meta=self.meta(1,"partial");view=self.preview(partial,meta)
+        self.assertEqual(view["counts"]["missing"],0)
+        self.apply(partial,view,meta)
+        self.assertEqual(self.current_product(key)["presence"],"present")
+        complete=self.parsed(self.values[1:])
+        meta=self.meta(2);view=self.preview(complete,meta)
+        self.assertEqual(view["counts"]["missing"],1)
+        self.apply(complete,view,meta)
+        self.assertEqual(self.current_product(key)["presence"],"absent")
+        changed=[list(v) for v in self.values]
+        changed[0][0]=date(2026,12,30);changed[0][6]=999
+        returned=self.parsed(changed)
+        meta=self.meta(3);view=self.preview(returned,meta)
+        self.assertEqual(view["counts"]["returned"],1)
+        self.assertIn("Тираж",view["changes"][key])
+        result=self.apply(returned,view,meta)
+        self.assertEqual(self.current_product(key)["product_id"],pid)
+        self.assertEqual(self.current_product(key)["presence"],"present")
+        self.assertEqual(self.query("SELECT plan_kind,priority,revision FROM product_local_state WHERE product_id=%s",(pid,))[0],
+                         {"plan_kind":"cleared","priority":5,"revision":2})
+        self.assertEqual(self.query("SELECT body FROM product_comments WHERE product_id=%s",(pid,))[0]["body"],"keep")
+        kinds={r["kind"] for r in self.query("SELECT kind FROM change_events WHERE projection_id=%s",(result["projection_id"],))}
+        self.assertEqual(kinds,{"returned","observations_changed"})
+
+    def test_conflicts_stale_empty_and_retry(self):
+        from backend.app.data.sync import ImportConflict,StalePreview
+        parsed,result=self.first()
+        changed=[list(v) for v in self.values];changed[0][6]=888
+        different=self.parsed(changed)
+        view=self.preview(different)
+        self.assertEqual(view["status"],"version_conflict")
+        with self.assertRaises(ImportConflict): self.apply(different,view)
+        older=self.meta(-1);view=self.preview(parsed,older)
+        self.assertEqual(view["status"],"older")
+        with self.assertRaises(ImportConflict): self.apply(parsed,view,older)
+        empty=self.parsed([])
+        later=self.meta(1);view=self.preview(empty,later)
+        self.assertTrue(view["requires_shrink_confirmation"])
+        self.assertEqual(view["counts"]["missing"],32)
+        with self.assertRaises(ImportConflict): self.apply(empty,view,later)
+        stale=self.preview(different,later)
+        attempt=uuid4()
+        applied=self.apply(empty,view,later,allow_shrink=True,attempt=attempt)
+        self.assertEqual(applied,self.apply(empty,view,later,allow_shrink=True,attempt=attempt))
+        with self.assertRaises(StalePreview): self.apply(different,stale,later)
+        self.assertEqual(self.event_count(),64)
+        self.assertEqual(self.query("SELECT count(*) n FROM source_snapshots WHERE scope_id=%s",(self.scope,))[0]["n"],2)
+
+    def test_two_confirmations_only_one_applies(self):
+        from backend.app.data.sync import StalePreview
+        parsed=self.parsed();view=self.preview(parsed)
+        barrier=Barrier(2)
+        def run():
+            barrier.wait(timeout=10)
+            try: return self.apply(parsed,view)["outcome"]
+            except StalePreview: return "stale"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            a=pool.submit(run);b=pool.submit(run)
+            self.assertCountEqual([a.result(timeout=30),b.result(timeout=30)],["applied","stale"])
+        self.assertEqual(self.event_count(),32)
+        self.assertEqual(self.query("SELECT count(*) n FROM source_snapshots WHERE scope_id=%s",(self.scope,))[0]["n"],1)
+
+    def test_identity_conflict_and_local_revision_stale(self):
+        from backend.app.data.sync import ImportConflict,StalePreview
+        parsed,_=self.first();later=self.meta(1)
+        changed=[list(v) for v in self.values];changed[0][17]="NEW-ORDER"
+        different=self.parsed(changed);view=self.preview(different,later)
+        self.assertTrue(any(x["code"]=="existing_product_order_conflict" for x in view["errors"]))
+        with self.assertRaises(ImportConflict): self.apply(different,view,later)
+        view=self.preview(parsed,later)
+        pid=self.current_product("000900001")["product_id"]
+        LocalStore(self.manager).set_state(pid,expected_revision=1,actor="employee",plan_kind="cleared")
+        with self.assertRaises(StalePreview): self.apply(parsed,view,later)
+        self.assertEqual(self.query("SELECT revision FROM scope_current WHERE scope_id=%s",(self.scope,))[0]["revision"],1)

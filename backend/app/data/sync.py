@@ -134,10 +134,10 @@ class SyncStore:
                     changes[key]=changed_fields(before,p["observations"])
                 elif previous["presence"]=="present": diff["unchanged"].append(key)
             local=global_ids.get(key)
-            local_revisions[key]=local["local_revision"] if local else 0
+            local_revisions[key]={"product":str(local["id"]) if local else None,"revision":local["local_revision"] if local else 0}
             proposal=p["plan"]
             plans[key]={"proposal":proposal,"initial":local is None,
-                        "local_revision":local_revisions[key],
+                        "local_revision":local_revisions[key]["revision"],
                         "local_plan":None if local is None else {
                             "kind":local["plan_kind"],"date":local["plan_date"].isoformat() if local["plan_date"] else None,
                             "note":local["plan_note"]}}
