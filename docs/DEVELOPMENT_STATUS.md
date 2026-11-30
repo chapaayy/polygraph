@@ -2,6 +2,14 @@
 
 Дата: 30.11.2026. Только main.
 
+## Актуальный статус (имеет приоритет над историческими записями ниже)
+- Этап 0 — принят.
+- Этап 1 — ожидает окончательной приёмки (строгая Ubuntu VM). Runtime ab72937, Storage 13/13 и первая реальная Ubuntu VM 274fdd6 успешны. Строгая VM [46431418371](https://github.com/chapaayy/polygraph/actions/runs/46431418371), job 141891901183 — in_progress. Этап 1 ожидает окончательной приёмки.
+- Этап 2 — принят по своему набору критериев ACCEPTANCE на d66b482: immutable typed raw snapshots, dedup/ordered membership, stable identities, projections, local revision/audit, additive migrations, real PG growth. Fast CI 10/10, Data integration 8/8 + три реальные migration scenarios.
+- Следующий этап: 3 (production XLSX parser, preview and synchronization); открытая обязательная VM приёмка этапа 1 сохраняется отдельно до подтверждения. Не считать проект production-ready.
+
+Ниже — исторический журнал реализации, в том числе прежние статусы на момент записи.
+
 ## Принятые этапы
 - 0 — принят 30.11.2026. Коммит документации 484bd02996937beae0d9bd47bf1f527eb28f411b.
 - Исходный HEAD b0b9ae724d118a0083dfa4dad789f56f170fdcf6: только README. GitHub API подтверждает право push, публичный репозиторий. Опубликованное дерево проверено через fetch_commit: 20 изменённых файлов, только текст/синтетический генератор, без исходного Excel. Проверено чтение 19 документов/ignore-файлов и генератора.
@@ -10,8 +18,8 @@
 - Проверен точный текст опубликованного генератора (локальный git hash-object = 2c36257bfcbf7ba1d132d3a8eaf2a103d0b6480d). Выполнено python generate_example.py synthetic.xlsx, затем прочитана реальная книга OpenPyXL и проверены 18 колонок, 33 строки, 32 номера, 21 заявка, 10 операций, ведущие нули, 2 разных наблюдения для 000900032, одинаковый план, 24 дробные даты, 6 строк с месяцем, 3 Excel datetime, 20 полуночей, отсутствие точных дублей и реальные значения не использованы. STAGE0_SYNTHETIC_FIXTURE_OK; временный файл удалён.
 - Карта writes проектная, а не измеренный runtime. В этапе 0 runtime ещё отсутствует; ни один эксплуатационный тест не объявлен пройденным.
 
-## Текущий этап
-1 — фундамент и хранилище; начальная задача: Linux physical accounting / preflight primitives, затем PG transactional reservations и lifecycle, Compose/backend/frontend/auth, установщик, backup/restore и host guard.
+## Начальный этап (историческая запись)
+1 — фундамент и хранилище; Linux physical accounting / preflight primitives, PG transactional reservations и lifecycle, Compose/backend/frontend/auth, установщик, backup/restore и host guard.
 
 ## Блокеры и отложенные проверки
 - Docker и PostgreSQL CLI отсутствуют в текущем локальном окружении; реальные Docker/PG/Ubuntu VM проверки нужны в CI/VM. Не закрывать этап 1 без них.
@@ -111,3 +119,13 @@
 - 2d83ed5 Data integration [46434774536](https://github.com/chapaayy/polygraph/actions/runs/46434774536), job 141903705265, Success: DATA_EMPTY_MIGRATION_OK, DATA_POPULATED_MIGRATION_OK, 5/5 real PG tests (1.071s). 160 rows: DATA_GROWTH db_delta=245760 index_delta=106496 wal_delta=234416 peak_budget=37124584 bytes; index delta is component of DB growth, not additive. Fast CI [46434774514](https://github.com/chapaayy/polygraph/actions/runs/46434774514) 9/9 OK. All earlier Runtime/Storage unchanged. Added 0003_data_integrity additive migration: forbid direct sealed creation, local revision/delete guards and deferred exact matching audit; validate existing state, no invented audit. Scope creation, incremental canonical byte validation, multi-sheet all typed values and direct SQL audit/rollback tests. New Data/Fast CI required, not heavy Runtime/VM. Stage 2 still open pending updated result.
 
 - 23f9d05 Data integration [46435227386](https://github.com/chapaayy/polygraph/actions/runs/46435227386), job 141905304676 — Success; empty/populated migration markers, 7/7 real tests (0.833s), all types/multi-sheet/scope, explicit operation IDs, deferred local audit and atomic mapping rollback. Fast CI [46435227491](https://github.com/chapaayy/polygraph/actions/runs/46435227491) 10/10 OK. Growth on 160 rows: DB +180224 B, indexes +81920 B included, WAL +225800 B, peak 37124584 B. Journal had ResourceWarning after deliberately rejected deferred COMMIT (psycopg connection left open). Added guaranteed close in data admission wrapper on any exit, real rejected commit now checks conn.closed. Added real concurrent dedup and populated 0002→0003 upgrade with preserved snapshot/plan/comment. Targeted data CI only; stage2 pending final results. No production file paths added.
+
+## Приёмка этапа 2 — 30.11.2026
+
+- Реализация: 1dc1ddf (schema/raw), 2d83ed5 (projection/local + CI), 23f9d05 (integrity), d66b48220c81209813a7a0a83cf5f6a3034d4abc (commit closure/concurrency/populated business migration).
+- [Data integration 46435693247](https://github.com/chapaayy/polygraph/actions/runs/46435693247), job 141906954745 — Success; DATA_EMPTY_MIGRATION_OK, DATA_POPULATED_MIGRATION_OK, DATA_BUSINESS_POPULATED_MIGRATION_OK. 8/8 real PG16 tests (1.411s), includes concurrent acceptance, actual dedup/collision branch, ordered reconstruction and multiple sheets/all types, scope isolation, SQL immutable/sealed guards, independent manual clear/comment/audit, explicit operation IDs, rollback on invalid mapping, closed connection after rejected commit. No ResourceWarning in final log. [Fast CI 46435693242](https://github.com/chapaayy/polygraph/actions/runs/46435693242), job 141906955056 — Success; 10/10 (0.019s), no tracked Excel/operational files. No repeated heavy runtime/VM for data-only commits.
+- Synthetic fixture 21 orders / 32 products / 33 observations; duplicate product has two different operation observations; no inferred operation IDs. A forced digest collision tests actual equality on real PG, not a mock DB. Source raw values retained as typed JSONB; no bytea column/PG large objects. The source workbook is synthetic, generated/read/deleted in test-only temp directory; production XLSX adapter remains stage 3.
+- 160-row growth sample: DB +196608 B, indexes +98304 B (included in DB), WAL LSN +236408 B; conservative batch peak 37124584 B. Real admission refuses when protective reserve leaves no space. This is measured logical PG growth/actual WAL delta, not exclusive physical allocated blocks nor universal forecast. PG operational 3GiB headroom and existing root/PG lock protect bounded business batches. No new persistent filesystem paths.
+- Stage 2 accepted against ACCEPTANCE: reconstruction types/positions/order/multiplicity, unknown columns, leading zeros, equality beyond hash, no binary XLSX, empty/filled migrations, measured DB/WAL/index growth. No assumption of confirmed business rules. Stage 3 will add bounded production parser (including exact raw numeric lexemes), rejected import attempt diagnostics, source version/coverage/freshness/no-op, preview, synchronization, current projection activation, change events and plan initialization, cleanup; stage 6 explicit rule changes/conflicts/dry-run/activation/revert. Stage 8 full restore/DR; stage 10 final comprehensive test. No production deployment yet.
+- Stage 1: first VM 274fdd6 Success (all 4 markers), final Runtime ab72937 Success (including backup exclusion/guard/offline reset); Строгая VM [46431418371](https://github.com/chapaayy/polygraph/actions/runs/46431418371), job 141891901183 — in_progress. Этап 1 ожидает окончательной приёмки.
+- Contract blob unchanged 13860b23cce72be5dd00c3a38c5419df7b30e6e3. Stage 2 did not change installer, systemd, Docker or guard implementation.
