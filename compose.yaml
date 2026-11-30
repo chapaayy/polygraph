@@ -52,18 +52,24 @@ x-app: &app
 services:
   postgres:
     image: postgres:16.9-bookworm
-    restart: unless-stopped
+    restart: "on-failure:5"
     read_only: true
     mem_limit: 512m
     pids_limit: 128
     logging: *logs
     environment:
       POSTGRES_DB: polygraph
-      POSTGRES_USER: polygraph
-      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_super_password
+      APP_PASSWORD_FILE: /run/secrets/db_password
       PGDATA: /var/lib/postgresql/data
-    secrets: [db_password]
+    secrets: [db_password,pg_super_password]
     volumes:
+      - type: bind
+        source: ./infrastructure/postgres/init-app.sh
+        target: /docker-entrypoint-initdb.d/10-init-app.sh
+        read_only: true
+        bind: {create_host_path: false}
       - type: bind
         source: ${STORAGE_ROOT}/infrastructure/postgres/data
         target: /var/lib/postgresql/data
@@ -74,7 +80,7 @@ services:
     shm_size: 64m
     command: ["postgres","-c","max_connections=30","-c","shared_buffers=64MB","-c","work_mem=2MB","-c","maintenance_work_mem=32MB","-c","temp_file_limit=64MB","-c","max_wal_size=256MB","-c","min_wal_size=80MB","-c","statement_timeout=30000","-c","idle_in_transaction_session_timeout=30000","-c","logging_collector=off","-c","log_statement=none"]
     healthcheck:
-      test: ["CMD-SHELL","pg_isready -U polygraph -d polygraph"]
+      test: ["CMD-SHELL","pg_isready -U postgres -d polygraph"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -85,7 +91,7 @@ services:
       postgres: {condition: service_healthy}
   api:
     <<: *app
-    restart: unless-stopped
+    restart: "on-failure:5"
     depends_on:
       migrate: {condition: service_completed_successfully}
     healthcheck:
@@ -95,7 +101,7 @@ services:
       retries: 6
   worker:
     <<: *app
-    restart: unless-stopped
+    restart: "on-failure:5"
     command: ["python","-m","backend.app.worker"]
     depends_on:
       migrate: {condition: service_completed_successfully}
@@ -109,7 +115,7 @@ services:
     build:
       context: .
       dockerfile: infrastructure/caddy/Dockerfile
-    restart: unless-stopped
+    restart: "on-failure:5"
     read_only: true
     mem_limit: 128m
     pids_limit: 64
@@ -133,7 +139,7 @@ services:
     depends_on:
       api: {condition: service_healthy}
     healthcheck:
-      test: ["CMD","wget","-q","-O","/dev/null","http://api:8000/api/ready"]
+      test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1:8081/ready"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -141,3 +147,4 @@ secrets:
   db_password: {file: "${CONFIG_ROOT:?required}/secrets/db_password"}
   admin_hash: {file: "${CONFIG_ROOT}/secrets/admin_hash"}
   session_key: {file: "${CONFIG_ROOT}/secrets/session_key"}
+  pg_super_password: {file: "${CONFIG_ROOT}/secrets/pg_super_password"}

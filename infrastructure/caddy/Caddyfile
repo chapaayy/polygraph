@@ -17,3 +17,11 @@
         file_server
     }
 }
+
+http://127.0.0.1:8081 {
+    handle /ready {
+        rewrite * /api/ready
+        reverse_proxy api:8000
+    }
+    respond 404
+}

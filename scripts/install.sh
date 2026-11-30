@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Initial install and repeat of the same committed release only.
+set -euo pipefail
+umask 077
+if [[ $EUID != 0 ]]; then echo "Run with sudo" >&2; exit 1; fi
+: "${DOMAIN:?set DOMAIN}"
+BASE="${INSTALL_ROOT:-/opt/print}"
+STORAGE="${STORAGE_ROOT:-$BASE/storage}"
+REQUIRE_MOUNT="${REQUIRE_MOUNT:-0}"
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$SRC"
+export PYTHONDONTWRITEBYTECODE=1
+python3 -c 'from infrastructure.host.settings import canonical,domain; import sys; canonical(sys.argv[1]);canonical(sys.argv[2]);domain(sys.argv[3])' "$BASE" "$STORAGE" "$DOMAIN"
+[[ "$REQUIRE_MOUNT" == 0 || "$REQUIRE_MOUNT" == 1 ]]
+if [[ "$REQUIRE_MOUNT" == 1 ]]; then mountpoint -q "$STORAGE" || { echo "Required mount absent" >&2; exit 1; }; fi
+# Before package or image writes, protect OS headroom.
+python3 -c 'from infrastructure.host.preflight import check;check([("/",2*1024**3,50000)])'
+if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
+    . /etc/os-release
+    [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] || { echo "Ubuntu 24.04 required" >&2; exit 1; }
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2
+fi
+systemctl enable --now docker
+# Do not install on top of a competing reverse proxy. Repeat of own service allowed.
+if [[ ! -f "$BASE/config/deployment.env" ]]; then
+    if ss -H -ltn '( sport = :80 or sport = :443 )' | grep -q .; then
+        echo "80/443 already in use; existing proxy routing must be agreed" >&2; exit 1
+    fi
+fi
+SHA="$(git -c safe.directory="$SRC" rev-parse HEAD)"
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+args=()
+if [[ "$REQUIRE_MOUNT" == 1 ]]; then args+=(--require-mount); fi
+python3 -m infrastructure.host.provision --install "$BASE" --storage "$STORAGE" --domain "$DOMAIN" --release "$SHA" "${args[@]}"
+CONFIG="$BASE/config/deployment.env"
+python3 -m infrastructure.host.preflight --config "$CONFIG" --mode install
+mkdir -p "$BASE/releases"
+RELEASE="$BASE/releases/$SHA"
+if [[ ! -d "$RELEASE" ]]; then
+    STAGING="$BASE/releases/.$SHA.install"
+    [[ ! -e "$STAGING" ]] || { echo "Interrupted release staging; inspect manually" >&2; exit 1; }
+    mkdir "$STAGING"
+    git -c safe.directory="$SRC" archive "$SHA" | tar -x -C "$STAGING"
+    mv -T "$STAGING" "$RELEASE"
+fi
+if [[ -L "$BASE/current" ]]; then
+    [[ "$(readlink "$BASE/current")" == "$RELEASE" ]] || { echo "Use updater to change releases" >&2; exit 1; }
+elif [[ ! -e "$BASE/current" ]]; then
+    ln -s "$RELEASE" "$BASE/current"
+else
+    echo "Unexpected current path" >&2; exit 1
+fi
+cd "$RELEASE"
+# Never rebuild an already installed identical release during repeat install.
+if ! docker image inspect "polygraph-api:$SHA" "polygraph-caddy:$SHA" >/dev/null 2>&1; then
+    docker compose --env-file "$CONFIG" build
+fi
+UNIT=/etc/systemd/system/polygraph.service
+TMPUNIT="$(mktemp /etc/systemd/system/.polygraph.XXXXXX)"
+trap 'rm -f "$TMPUNIT"' EXIT
+cat > "$TMPUNIT" <<EOF
+[Unit]
+Description=Polygraph
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+PartOf=docker.service
+RequiresMountsFor=$STORAGE
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=$BASE/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=/usr/bin/python3 -m infrastructure.host.preflight --config $CONFIG --mode start
+ExecStart=/usr/bin/docker compose --env-file $CONFIG up -d --no-build --wait --wait-timeout 180
+ExecStop=/usr/bin/docker compose --env-file $CONFIG stop
+TimeoutStartSec=240
+TimeoutStopSec=90
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 644 "$TMPUNIT"
+if [[ -e "$UNIT" ]] && ! cmp -s "$TMPUNIT" "$UNIT"; then
+    echo "Existing systemd unit differs; inspect before replacing" >&2; exit 1
+fi
+if [[ ! -e "$UNIT" ]]; then mv "$TMPUNIT" "$UNIT"; fi
+systemctl daemon-reload
+systemctl enable --now polygraph.service
+docker compose --env-file "$CONFIG" ps
+echo "POLYGRAPH_INSTALL_OK"

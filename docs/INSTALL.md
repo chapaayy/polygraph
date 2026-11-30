@@ -1,3 +1,5 @@
-# Установка
+# Установка (этап 1, не production-релиз)
 
-Контракт: PROJECT_SPEC §6 и STORAGE_ARCHITECTURE. Команда и поддерживаемая Ubuntu публикуются после реальной установки на этапе 1. Сейчас production installer отсутствует. Домена достаточно для стандартной конфигурации; существующие секреты, TLS и данные не перезаписывать.
+Ubuntu 24.04, root, systemd, Docker Compose. Из проверенного checkout коммита: `sudo env DOMAIN=print.example.org bash scripts/install.sh`. Установщик использует только домен в стандартном режиме, генерирует root-only config/secrets и начальный пароль, не выводит пароль в лог. Пароль: /opt/print/config/initial-admin-password (после безопасной передачи удалить вручную). Отдельный том: STORAGE_ROOT=/mount/path REQUIRE_MOUNT=1 (до запуска смонтировать). Не создаёт дерево при отсутствии обязательного mount. /opt/print/current указывает на неизменяемый архив коммита; повторная установка только того же SHA, переход на другую версию запрещён до updater. Чужой reverse proxy на 80/443 блокирует стандартную установку. Не менять глобальный Docker daemon.
+
+Система управляется через polygraph.service; on-failure restart ограничен, boot проходит host preflight, а не Docker auto-start unless-stopped. Проверка start/install/update измеряет root, storage, Docker и стандартный containerd; суммирует peak по устройству, сохраняет 5 GiB/10% и inode резерв. Не является долгоживущей updater reservation. Не запускать production до приёмки. Незавершённое первичное provisioning/release staging требует ручной диагностики, не уничтожается автоматически.
