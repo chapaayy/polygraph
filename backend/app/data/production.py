@@ -1,0 +1,201 @@
+"""Shared bounded production read query (UI; future export uses the same policy).
+
+One row per product within a source scope. Source fields are observations, not
+summed quantities. Missing is presence only. No completion inference.
+"""
+from datetime import datetime,timedelta
+from zoneinfo import ZoneInfo
+from contextlib import contextmanager
+import psycopg
+from psycopg.rows import dict_row
+from .snapshots import uuid
+from .codec import text
+from .xlsx import HEADERS,heading
+
+SOURCE_FIELDS={
+    "client":"Контрагент","manager":"Менеджер","template":"ШаблонПродукции","brand":"Бренд",
+    "quantity":"Тираж","length":"Длина","width":"Ширина","source_date":"Дата",
+    "deadline":"Дата исполнения","deadline_time":"Время исполнения","production_since":"В производстве с",
+    "operation":"Операция","operation_status":"Статус операции","next_operation":"Следующая операция",
+    "taken_by":"Взял в работу",
+}
+BASE_FIELDS={"number":"Номер","order":"Заявка","plan":"Ручной план","presence":"Присутствие",
+             "priority":"Приоритет","first_seen":"Впервые замечено","last_seen":"Последнее наблюдение"}
+COLUMNS=[("plan",BASE_FIELDS["plan"]),("number",BASE_FIELDS["number"]),
+         *[(k,v) for k,v in SOURCE_FIELDS.items()],("order",BASE_FIELDS["order"]),
+         *[(k,BASE_FIELDS[k]) for k in ("presence","priority","first_seen","last_seen")]]
+SORT_BASE={"number":"p.external_key","order":"o.external_key","plan":"l.plan_date",
+           "presence":"st.presence","priority":"l.priority","first_seen":"st.first_seen","last_seen":"st.last_seen"}
+GROUPS=("none","order","plan","deadline","manager","operation","presence")
+NUMERIC=("quantity","length","width")
+DATE_FIELDS=("source_date","deadline","production_since")
+MAX_PAGE=50
+SAMPLE=3
+
+def pattern(s):
+    text(s,200)
+    return "%"+s.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%"
+
+def value_expr(key):
+    # Only compile server-owned constants into SQL.
+    field=SOURCE_FIELDS[key].replace("'","''")
+    return f"production_cell(ss.layout,v.sheet_no,v.cells,'{field}')"
+
+def observations(expr,condition=""):
+    return f"""SELECT {expr} FROM operation_observations ob
+        JOIN source_row_versions v ON v.id=ob.row_version_id
+        JOIN source_schemas ss ON ss.id=v.schema_id
+        WHERE ob.product_id=st.product_id AND ob.projection_id=st.last_projection_id {condition}"""
+
+def sort_expr(key):
+    if key in SORT_BASE:return SORT_BASE[key]
+    cell=value_expr(key)
+    val=f"production_value({cell})"
+    if key in NUMERIC:
+        # Only bounded ordinary decimal representations are cast; unusual
+        # numbers remain visible in raw data but sort as unknown.
+        val=f"CASE WHEN {val} ~ '^[+-]?[0-9]{{1,15}}([.][0-9]{{1,8}})?$' THEN ({val})::numeric END"
+    elif key in DATE_FIELDS:val=f"production_date({cell})"
+    return "("+observations(f"min({val})")+")"
+
+def group_expr(key):
+    if key=="none":return "NULL::text"
+    if key in SORT_BASE:return f"({SORT_BASE[key]})::text"
+    val=f"production_date({value_expr(key)})" if key=="deadline" else f"production_value({value_expr(key)})"
+    return "("+observations(f"CASE WHEN count(DISTINCT {val})>1 THEN 'Несколько значений' ELSE min({val}) END")+")"
+
+class ProductionStore:
+    def __init__(self,manager):self.manager=manager
+
+    @contextmanager
+    def read(self):
+        with psycopg.connect(self.manager.dsn,connect_timeout=5,row_factory=dict_row,
+             options="-c statement_timeout=15000 -c idle_in_transaction_session_timeout=30000") as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            yield conn
+
+    def scopes(self):
+        with self.read() as conn:
+            return conn.execute("""SELECT sc.id AS scope_id,s.id AS source_id,s.name,sc.scope_key,
+                 c.revision,c.source_at,c.coverage FROM source_scopes sc JOIN sources s ON s.id=sc.source_id
+                 LEFT JOIN scope_current c ON c.scope_id=sc.id ORDER BY s.name,sc.scope_key LIMIT 500""").fetchall()
+
+    def query(self,scope,*,search="",presence="present",plan="all",deadline="all",manager="",client="",
+              operation="",status="",sort="plan",direction="asc",group="none",limit=30,offset=0):
+        scope=uuid(scope)
+        if presence not in ("all","present","absent") or plan not in ("all","today","tomorrow","overdue","none","note") or deadline not in ("all","today","tomorrow","overdue","none"):
+            raise ValueError("invalid filters")
+        if sort not in dict(COLUMNS) or direction not in ("asc","desc") or group not in GROUPS:raise ValueError("invalid sort/group")
+        if type(limit) is not int or not 1<=limit<=MAX_PAGE or type(offset) is not int or not 0<=offset<=100000:
+            raise ValueError("invalid page")
+        today=datetime.now(ZoneInfo("Europe/Samara")).date()
+        args={"scope":scope,"today":today.isoformat(),"tomorrow":(today+timedelta(days=1)).isoformat(),
+              "limit":limit,"offset":offset}
+        clauses=["st.scope_id=%(scope)s"]
+        if presence!="all":clauses.append("st.presence=%(presence)s");args["presence"]=presence
+        if search:
+            args["search"]=pattern(search)
+            parts=["p.external_key ILIKE %(search)s","o.external_key ILIKE %(search)s"]
+            for key in ("client","manager"):
+                parts.append("EXISTS ("+observations("1",f"AND production_value({value_expr(key)}) ILIKE %(search)s")+")")
+            clauses.append("("+" OR ".join(parts)+")")
+        for key,value in (("manager",manager),("client",client),("operation",operation),("operation_status",status)):
+            if value:
+                args[key]=pattern(value)
+                clauses.append("EXISTS ("+observations("1",f"AND production_value({value_expr(key)}) ILIKE %({key})s")+")")
+        if plan=="none":clauses.append("coalesce(l.plan_kind,'unset') IN ('unset','cleared')")
+        elif plan=="note":clauses.append("l.plan_kind='note'")
+        elif plan in ("today","tomorrow","overdue"):
+            op="<" if plan=="overdue" else "="
+            key="today" if plan=="overdue" else plan
+            clauses.append(f"l.plan_kind='date' AND l.plan_date {op} %({key})s::date")
+        if deadline!="all":
+            val=f"production_date({value_expr('deadline')})"
+            if deadline=="none":clauses.append("NOT EXISTS ("+observations("1",f"AND {val} IS NOT NULL")+")")
+            else:
+                op="<" if deadline=="overdue" else "="
+                key="today" if deadline=="overdue" else deadline
+                clauses.append("EXISTS ("+observations("1",f"AND {val} {op} %({key})s")+")")
+        base="""FROM scope_product_state st JOIN products p ON p.id=st.product_id
+            JOIN orders o ON o.id=p.order_id LEFT JOIN product_local_state l ON l.product_id=p.id
+            JOIN projection_versions pv ON pv.id=st.last_projection_id
+            JOIN source_snapshots snap ON snap.id=pv.snapshot_id JOIN imports imp ON imp.id=snap.import_id
+            WHERE """+" AND ".join("("+c+")" for c in clauses)
+        with self.read() as conn:
+            current=conn.execute("SELECT revision,source_at,coverage FROM scope_current WHERE scope_id=%s",(scope,)).fetchone()
+            if not conn.execute("SELECT 1 FROM source_scopes WHERE id=%s",(scope,)).fetchone():raise KeyError("scope_not_found")
+            total=conn.execute("SELECT count(*) n "+base,args).fetchone()["n"]
+            rows=conn.execute(f"""SELECT st.product_id,st.last_projection_id,st.presence,st.first_seen,st.last_seen,
+              p.external_key AS number,o.external_key AS order_key,coalesce(l.revision,0) local_revision,
+              coalesce(l.plan_kind,'unset') plan_kind,l.plan_date,l.plan_note,l.priority,l.manual_status,l.assignment,
+              imp.source_at AS observed_source_at,imp.coverage AS observed_coverage,
+              {group_expr(group)} AS group_key
+              {base} ORDER BY group_key NULLS LAST,{sort_expr(sort)} {direction.upper()} NULLS LAST,st.product_id
+              LIMIT %(limit)s OFFSET %(offset)s""",args).fetchall()
+            byid={r["product_id"]:r for r in rows}
+            for row in rows:row["fields"]={};row["operation_count"]=0;row["sample_count"]=0
+            if rows:
+                # Samples for compact table only. Full exact observations have
+                # a separate paginated detail endpoint. Filters/sort use all.
+                sampled=conn.execute("""WITH ranked AS (
+                    SELECT ob.*,count(*) OVER(PARTITION BY ob.product_id) AS n,
+                      row_number() OVER(PARTITION BY ob.product_id ORDER BY ob.sheet_no,ob.row_no) AS rank
+                    FROM scope_product_state st JOIN operation_observations ob
+                    ON ob.projection_id=st.last_projection_id AND ob.product_id=st.product_id
+                    WHERE st.scope_id=%s AND st.product_id=ANY(%s))
+                    SELECT r.product_id,r.n,r.rank,
+                       (SELECT jsonb_object_agg(c.value->'header'->>'value',
+                          CASE WHEN length(production_value(v.cells->(c.idx::integer-1)))>256
+                            THEN left(production_value(v.cells->(c.idx::integer-1)),256)||'…'
+                            ELSE production_value(v.cells->(c.idx::integer-1)) END)
+                         FROM jsonb_array_elements(ss.layout->'sheets'->(v.sheet_no-1)->'columns') WITH ORDINALITY c(value,idx)
+                         WHERE btrim(c.value->'header'->>'value',E' \\t\\r\\n')=ANY(%s)
+                           AND c.value->'header'->>'kind'='text') AS fields
+                    FROM ranked r JOIN source_row_versions v ON v.id=r.row_version_id
+                    JOIN source_schemas ss ON ss.id=v.schema_id WHERE r.rank<=%s
+                    ORDER BY r.product_id,r.rank""",(scope,list(byid),list(SOURCE_FIELDS.values()),SAMPLE)).fetchall()
+                reverse={v:k for k,v in SOURCE_FIELDS.items()}
+                for s in sampled:
+                    row=byid[s["product_id"]];row["operation_count"]=s["n"];row["sample_count"]+=1
+                    for name,v in (s["fields"] or {}).items():
+                        key=reverse.get(name.strip())
+                        if key and v is not None and v not in row["fields"].setdefault(key,[]):row["fields"][key].append(v)
+            return {"scope":scope,"current":current,"total":total,"offset":offset,"limit":limit,"rows":rows,
+                    "columns":[{"key":k,"label":v} for k,v in COLUMNS]}
+
+    def observations(self,scope,product,projection=None,offset=0,limit=5):
+        scope,product=uuid(scope),uuid(product)
+        if type(limit) is not int or not 1<=limit<=10 or type(offset) is not int or not 0<=offset<=10000:raise ValueError("page")
+        with self.read() as conn:
+            if projection is None:
+                found=conn.execute("SELECT last_projection_id FROM scope_product_state WHERE scope_id=%s AND product_id=%s",(scope,product)).fetchone()
+                if not found:raise KeyError("product_not_found")
+                projection=found["last_projection_id"]
+            else:projection=uuid(projection)
+            if not conn.execute("SELECT 1 FROM projection_versions WHERE id=%s AND scope_id=%s AND sealed",(projection,scope)).fetchone():raise KeyError("projection_not_found")
+            total=conn.execute("SELECT count(*) n FROM operation_observations WHERE projection_id=%s AND product_id=%s",(projection,product)).fetchone()["n"]
+            rows=conn.execute("""SELECT ob.sheet_no,ob.row_no,ob.operation_id,v.cells,ss.layout->'sheets'->(v.sheet_no-1) AS sheet
+                 FROM operation_observations ob JOIN source_row_versions v ON v.id=ob.row_version_id
+                 JOIN source_schemas ss ON ss.id=v.schema_id WHERE ob.projection_id=%s AND ob.product_id=%s
+                 ORDER BY ob.sheet_no,ob.row_no LIMIT %s OFFSET %s""",(projection,product,limit,offset)).fetchall()
+            result=[]
+            for row in rows:
+                result.append({"sheet":row["sheet"]["name"],"row":row["row_no"],"operation_id":row["operation_id"],
+                   "fields":[{"index":c["index"],"label":heading(c["header"]) or ("Ручной план из Excel" if i==0 else f"Столбец {c['index']}"),
+                              "cell":row["cells"][i]} for i,c in enumerate(row["sheet"]["columns"])]})
+            return {"projection":projection,"total":total,"offset":offset,"observations":result}
+
+    def history(self,scope,product,offset=0,limit=20):
+        scope,product=uuid(scope),uuid(product)
+        if not 1<=limit<=50 or not 0<=offset<=100000:raise ValueError("page")
+        with self.read() as conn:
+            if not conn.execute("SELECT 1 FROM scope_product_state WHERE scope_id=%s AND product_id=%s",(scope,product)).fetchone():raise KeyError("product_not_found")
+            events=conn.execute("""SELECT e.id,e.kind,e.before_value,e.after_value,e.detected_at,e.projection_id,i.source_at,i.actor
+                FROM change_events e JOIN projection_versions pv ON pv.id=e.projection_id
+                JOIN source_snapshots s ON s.id=pv.snapshot_id JOIN imports i ON i.id=s.import_id
+                WHERE pv.scope_id=%s AND e.product_id=%s ORDER BY e.detected_at DESC,e.id LIMIT %s OFFSET %s""",(scope,product,limit,offset)).fetchall()
+            local=conn.execute("""SELECT revision,actor,state,changed_at FROM product_local_history
+                WHERE product_id=%s ORDER BY revision DESC LIMIT %s OFFSET %s""",(product,limit,offset)).fetchall()
+            comments=conn.execute("""SELECT id,actor,body,created_at FROM product_comments
+                WHERE product_id=%s ORDER BY created_at DESC,id LIMIT %s OFFSET %s""",(product,limit,offset)).fetchall()
+            return {"events":events,"local":local,"comments":comments,"offset":offset,"limit":limit}
