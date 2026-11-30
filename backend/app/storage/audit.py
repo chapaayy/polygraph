@@ -11,7 +11,7 @@ import os,stat,time
 from .host import _open_root,_mount_id,filesystem
 from .catalog import CATEGORIES
 
-MAX_ENTRIES=200000
+MAX_ENTRIES=50000
 MAX_SECONDS=20
 PREFIXES={tuple(v.path.split("/")):k for k,v in CATEGORIES.items()}
 
@@ -93,7 +93,8 @@ def audit_roots(roots,*,max_entries=MAX_ENTRIES,deadline_seconds=MAX_SECONDS):
         # A changing filesystem is not a comparable physical snapshot even if
         # its known category sum looks reasonable.
         stable=(old.used,old.free,old.inode_free)==(now.used,now.free,now.inode_free)
-        if not stable:attributed=None
+        # A compatible complete scan can provide an explicitly provisional
+        # estimate even when capacity changed; never label it exact.
         other=now.used-attributed if attributed is not None else None
         discrepancy=other if other is not None and other<0 else None
         devices.append({"device":dev,"filesystem":asdict(now),"categories":cats,

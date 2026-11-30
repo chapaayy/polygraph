@@ -57,7 +57,7 @@ if ! docker image inspect "polygraph-api:$SHA" "polygraph-caddy:$SHA" >/dev/null
     docker compose --env-file "$CONFIG" --env-file "$BASE/config/storage-policy.env" build
 fi
 # Independent host guard; /run is tmpfs, no persistent telemetry log.
-for name in polygraph-storage-guard.service polygraph-storage-guard.timer; do
+for name in polygraph-storage-guard.service polygraph-storage-guard.timer polygraph-storage-watch.service; do
     target="/etc/systemd/system/$name"
     template="$RELEASE/infrastructure/systemd/$name"
     temp="$(mktemp /etc/systemd/system/.polygraph-guard.XXXXXX)"
@@ -69,7 +69,7 @@ for name in polygraph-storage-guard.service polygraph-storage-guard.timer; do
     if [[ ! -e "$target" ]]; then mv "$temp" "$target"; else rm -f "$temp"; fi
 done
 systemctl daemon-reload
-systemctl enable --now polygraph-storage-guard.timer
+systemctl enable --now polygraph-storage-guard.timer polygraph-storage-watch.service
 systemctl start polygraph-storage-guard.service
 UNIT=/etc/systemd/system/polygraph.service
 TMPUNIT="$(mktemp /etc/systemd/system/.polygraph.XXXXXX)"

@@ -297,3 +297,21 @@ class RealStorage(unittest.TestCase):
                 self.assertGreaterEqual(result["devices"][s.st_dev]["allocated"],s.st_blocks*512)
             finally:os.close(fd)
         print("STORAGE_PHYSICAL_HARDLINK_SPARSE_DELETED_OPEN_OK")
+
+
+    def test_real_inotify_overflow_requires_rescan(self):
+        from backend.app.storage.watcher import Watch
+        import tempfile
+        count=int(Path("/proc/sys/fs/inotify/max_queued_events").read_text())
+        self.assertLessEqual(count,262144,"CI kernel queue too large for bounded overflow fixture")
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder,Watch() as w:
+            w.add(folder)
+            p=Path(folder)/"event"
+            # No reader until the real kernel queue overflows. Alternating
+            # create/close/delete events cannot coalesce into one event.
+            for _ in range(count//2+100):
+                p.touch();p.unlink()
+            result=w.drain(limit=1024)
+            self.assertGreater(result["overflow"],0)
+            self.assertTrue(result["rebuild"])
+        print("STORAGE_REAL_INOTIFY_OVERFLOW_OK")

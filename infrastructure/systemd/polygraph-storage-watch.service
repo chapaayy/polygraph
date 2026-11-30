@@ -1,0 +1,18 @@
+[Unit]
+Description=Polygraph bounded storage change hints
+After=local-fs.target
+[Service]
+Type=simple
+WorkingDirectory=@BASE@/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+RuntimeDirectory=polygraph-watch
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -m infrastructure.host.storage_watch --config @CONFIG@
+Restart=on-failure
+RestartSec=5
+MemoryMax=64M
+TasksMax=8
+UMask=0022
+[Install]
+WantedBy=multi-user.target

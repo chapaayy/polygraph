@@ -157,6 +157,17 @@ def expire_bootstrap():
     except FileNotFoundError:
         pass
 
+def watcher(c):
+    try:
+        with open("/run/polygraph-watch/watch.json","rb") as stream:data=stream.read(4097)
+        if len(data)>4096:raise ValueError("watch size")
+        v=json.loads(data)
+        if v["storage_id"]!=c["STORAGE_ID"] or v["boot_id"]!=Path("/proc/sys/kernel/random/boot_id").read_text().strip():
+            raise ValueError("watch identity")
+        if not 0<=time.monotonic()-v["measured_monotonic"]<=90:raise ValueError("watch stale")
+        return v
+    except Exception:return {"status":"unavailable"}
+
 def collect():
     expire_bootstrap()
     parser=argparse.ArgumentParser()
@@ -190,14 +201,19 @@ def collect():
         old=json.loads((OUT/"guard.json").read_text())
     except Exception: pass
     if old.get("boot_id")==current["boot_id"] and old.get("storage_id")==current["storage_id"]:
-        for key in ("details","details_at","details_monotonic","refresh_id","refresh_state","history_status"):
+        for key in ("details","details_at","details_monotonic","refresh_id","refresh_state","history_status","watch_reconciled"):
             if key in old: current[key]=old[key]
+    current["watcher"]=watcher(c)
+    observed=current["watcher"]
+    previous=current.get("watch_reconciled",{})
+    dirty=observed.get("run") is not None and (observed.get("run"),observed.get("generation"))!=(previous.get("run"),previous.get("generation"))
+    overflow=dirty and (observed.get("run")!=previous.get("run") or observed.get("overflow_count",0)>previous.get("overflow_count",0))
     refresh=request.get("refresh_id")
     forced=bool(refresh and (refresh!=current.get("refresh_id") or current.get("refresh_state")=="running"))
     if forced:current.update(refresh_id=refresh,refresh_state="running")
     # Publish fast resource decision before potentially slow diagnostic scans.
     publish(current)
-    if args.force_details or forced or time.monotonic()-current.get("details_monotonic",-1000)>=300:
+    if args.force_details or forced or overflow or (dirty and time.monotonic()-current.get("details_monotonic",-1000)>=60) or time.monotonic()-current.get("details_monotonic",-1000)>=300:
         if current.get("error"):
             if forced:current["refresh_state"]="error";publish(current)
             return
@@ -216,6 +232,8 @@ def collect():
         }
         current["details_at"]=time.time()
         current["details_monotonic"]=time.monotonic()
+        if observed.get("run") and current["details"]["project_audit"]["status"]=="measured" and not current["details"]["project_audit"]["value"]["errors"]:
+            current["watch_reconciled"]={k:observed[k] for k in ("run","generation","overflow_count")}
         if forced:current["refresh_state"]="complete" if current["details"]["project_audit"]["status"]=="measured" and not current["details"]["project_audit"]["value"]["errors"] else "error"
         publish(current)
     try:current["history_status"]=history_update(c,current,OUT)
