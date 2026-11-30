@@ -33,7 +33,9 @@ disable_root: true
 EOF
 printf 'instance-id: polygraph-stage1\nlocal-hostname: polygraph-stage1\n' > "$tmp/meta-data"
 cloud-localds "$tmp/seed.iso" "$tmp/user-data" "$tmp/meta-data"
+[[ "$(git rev-parse --is-shallow-repository)" == false ]]
 git bundle create "$tmp/source.bundle" HEAD
+git bundle verify "$tmp/source.bundle"
 sshopts=(-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -i "$tmp/key" -p "$port")
 guest() { ssh "${sshopts[@]}" ci@127.0.0.1 "$@"; }
 boot() {
@@ -59,7 +61,7 @@ wait_poweroff() {
 boot yes
 guest 'cloud-init status --wait; test "$(lsb_release -rs)" = 24.04; ! command -v docker; sudo mkfs.ext4 -F /dev/vdb; sudo mkdir -p /mnt/polygraph-storage; uuid=$(sudo blkid -s UUID -o value /dev/vdb); echo "UUID=$uuid /mnt/polygraph-storage ext4 defaults,nofail,x-systemd.device-timeout=8s 0 2" | sudo tee -a /etc/fstab; sudo mount /mnt/polygraph-storage; mountpoint -q /mnt/polygraph-storage'
 scp -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$tmp/key" -P "$port" "$tmp/source.bundle" ci@127.0.0.1:/tmp/source.bundle
-guest 'git init ~/polygraph; git -C ~/polygraph fetch /tmp/source.bundle HEAD; git -C ~/polygraph checkout -B main FETCH_HEAD; cd ~/polygraph; sudo env DOMAIN=localhost STORAGE_ROOT=/mnt/polygraph-storage REQUIRE_MOUNT=1 bash scripts/install.sh'
+guest 'set -e; git init -b main ~/polygraph; git -C ~/polygraph fetch /tmp/source.bundle HEAD; git -C ~/polygraph checkout -B main FETCH_HEAD; cd ~/polygraph; sudo env DOMAIN=localhost STORAGE_ROOT=/mnt/polygraph-storage REQUIRE_MOUNT=1 bash scripts/install.sh'
 guest 'sudo systemctl is-active --quiet polygraph.service; sudo systemctl is-enabled --quiet polygraph.service; sudo systemctl is-enabled --quiet polygraph-storage-guard.timer; sudo systemctl start polygraph-storage-guard.service; sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -T postgres psql -U postgres -d polygraph -v ON_ERROR_STOP=1 -c "CREATE TABLE vm_probe(value text); INSERT INTO vm_probe VALUES (123);"'
 # Start a real in-flight storage writer; it will be terminated during guest reboot.
 guest 'sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml exec -d api python -c "from backend.app.config import storage; from uuid import uuid4; import time; m=storage(); cm=m.open_temp(\"uploads\",uuid4(),1048576); w=cm.__enter__(); w.write(b\"inflight\"*1024); time.sleep(600)"'
