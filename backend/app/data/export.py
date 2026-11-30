@@ -284,4 +284,4 @@ class ExportStore:
     def preview(self,scope,config):
         report=self.collect(scope,config)
         return {k:v for k,v in report.items() if k!="rows"}|{"rows":report["rows"][:20],
-                "warning":"Правила выполнения не подтверждены. Неизвестный статус не означает выполнение или невыполнение."}
+                "warning":"Выполнение определяется только явно настроенными ручными статусами. Неизвестный статус и отсутствие не означают выполнение или невыполнение."}

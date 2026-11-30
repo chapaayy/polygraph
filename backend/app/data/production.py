@@ -7,7 +7,7 @@ from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 from contextlib import contextmanager,nullcontext
 from datetime import date
-from .policy import CATEGORIES,category_sql
+from .policy import CATEGORIES,category_sql,completion_expr
 import psycopg
 from psycopg.rows import dict_row
 from .snapshots import uuid
@@ -146,15 +146,17 @@ class ProductionStore:
             JOIN orders o ON o.id=p.order_id LEFT JOIN product_local_state l ON l.product_id=p.id
             JOIN projection_versions pv ON pv.id=st.last_projection_id
             JOIN source_snapshots snap ON snap.id=pv.snapshot_id JOIN imports imp ON imp.id=snap.import_id
+            LEFT JOIN scope_rule_current rc ON rc.scope_id=st.scope_id LEFT JOIN rule_settings rs ON rs.id=rc.settings_id
             WHERE """+" AND ".join("("+c+")" for c in clauses)
         with (self.read() if connection is None else nullcontext(connection)) as conn:
-            current=conn.execute("SELECT revision,source_at,coverage FROM scope_current WHERE scope_id=%s",(scope,)).fetchone()
+            current=conn.execute("SELECT c.revision,c.source_at,c.coverage,rc.settings_id::text AS settings_id FROM scope_current c LEFT JOIN scope_rule_current rc ON rc.scope_id=c.scope_id WHERE c.scope_id=%s",(scope,)).fetchone()
             if not conn.execute("SELECT 1 FROM source_scopes WHERE id=%s",(scope,)).fetchone():raise KeyError("scope_not_found")
             total=conn.execute("SELECT count(*) n "+base,args).fetchone()["n"]
             rows=conn.execute(f"""SELECT st.product_id,st.last_projection_id,st.presence,st.first_seen,st.last_seen,
               p.external_key AS number,o.external_key AS order_key,coalesce(l.revision,0) local_revision,
               coalesce(l.plan_kind,'unset') plan_kind,l.plan_date,l.plan_note,l.priority,l.manual_status,l.assignment,
               imp.source_at AS observed_source_at,imp.coverage AS observed_coverage,
+              {completion_expr()} AS completion,
               {group_expr(group)} AS group_key
               {base} ORDER BY group_key NULLS LAST,{sort_expr(sort)} {direction.upper()} NULLS LAST,st.product_id
               LIMIT %(limit)s OFFSET %(offset)s""",args).fetchall()

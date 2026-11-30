@@ -15,6 +15,13 @@ from .xlsx import ParsedWorkbook
 from .codec import canonical,MAX_ROWS,MAX_PAYLOAD
 from .snapshots import uuid
 from .policy import VERSION
+from .rule_settings import active,get_settings,rule_for,classify,DEFAULT
+from .projection import ProjectionStore
+from .write import admitted
+from .local import RevisionConflict
+from psycopg.types.json import Jsonb
+from uuid import uuid4
+from .codec import text
 
 MAX_PROJECTIONS=32
 MAX_PREVIEW_ROWS=MAX_ROWS
@@ -62,24 +69,32 @@ class RuleReplay:
                        count(p.id) projections,max(p.created_at) latest
                 FROM projection_versions p JOIN rule_versions r ON r.id=p.rule_version_id
                 WHERE p.scope_id=%s AND p.sealed GROUP BY r.id ORDER BY latest DESC LIMIT 100""",(scope,)).fetchall()
-            return {"scope":scope,"current":current,"versions":versions,
+            saved=conn.execute("SELECT id,name,config,actor,created_at FROM rule_settings WHERE scope_id=%s ORDER BY created_at DESC",(scope,)).fetchall()
+            history=conn.execute("SELECT id,before_id,after_id,actor,created_at,revision,snapshot_id FROM rule_activations WHERE scope_id=%s ORDER BY revision DESC LIMIT 100",(scope,)).fetchall()
+            return {"scope":scope,"current":current,"versions":versions,"saved":saved,"active_settings":active(conn,scope),"history":history,"default":DEFAULT,
                     "available_adapters":[{"id":ADAPTER,"rule":RULE,"status_policy":VERSION}]}
-    def preview(self,scope,adapter):
+    def preview(self,scope,adapter,settings_id=None):
         scope=uuid(scope)
         if adapter!=ADAPTER:raise ValueError("unsupported adapter version")
-        deadline=monotonic()+25
         with self.manager.paths.open() as root,self.manager.transaction() as conn:self.manager._capacity(conn,root)
         with self.production.read() as conn:
+            return self._preview(conn,scope,adapter,settings_id)[0]
+
+    def _preview(self,conn,scope,adapter,settings_id):
+            deadline=monotonic()+25
+            before_id=active(conn,scope)
+            before=get_settings(conn,scope,before_id)
+            target=get_settings(conn,scope,settings_id)
             current=conn.execute("SELECT * FROM scope_current WHERE scope_id=%s",(scope,)).fetchone()
             if not current:raise KeyError("no accepted snapshot")
             refs=conn.execute("""SELECT DISTINCT last_projection_id id FROM scope_product_state WHERE scope_id=%s
                UNION SELECT projection_id FROM scope_current WHERE scope_id=%s LIMIT 33""",(scope,scope)).fetchall()
             if len(refs)>MAX_PROJECTIONS:raise ReplayLimit("too_many_active_snapshots")
-            states=conn.execute("""SELECT st.product_id,st.last_projection_id,st.presence,coalesce(l.revision,0) local_revision
+            states=conn.execute("""SELECT st.product_id,st.last_projection_id,st.presence,l.manual_status,coalesce(l.revision,0) local_revision
                 FROM scope_product_state st LEFT JOIN product_local_state l ON l.product_id=st.product_id
                 WHERE st.scope_id=%s ORDER BY st.product_id LIMIT 10001""",(scope,)).fetchall()
             if len(states)>MAX_PREVIEW_ROWS:raise ReplayLimit("scope_size_limit")
-            reports=[];totals=Counter();errors=[];payload=0;nrows=0
+            reports=[];builds=[];totals=Counter();errors=[];payload=0;nrows=0
             for ref in sorted(str(r["id"]) for r in refs):
                 if monotonic()>deadline:raise ReplayLimit("replay_deadline")
                 h=conn.execute("""SELECT p.id,p.snapshot_id,p.composition_id,s.schema_id,ss.layout,i.source_at,i.file_digest,
@@ -106,12 +121,66 @@ class RuleReplay:
                 counts,details=compare_mappings(old,normal["mappings"])
                 totals.update(counts)
                 errors.extend({"projection":ref,**e} for e in normal["errors"][:max(0,MAX_DETAILS-len(errors))])
+                builds.append((ref,h["snapshot_id"],normal["mappings"]))
                 reports.append({"projection":ref,"snapshot":str(h["snapshot_id"]),"counts":counts,
                                 "details":details,"mapping_digest":sha256(canonical(normal["mappings"])).hexdigest()})
             state_token=[{**r,"product_id":str(r["product_id"]),"last_projection_id":str(r["last_projection_id"])} for r in states]
-            token=sha256(canonical({"scope":str(scope),"revision":current["revision"],"snapshot":str(current["snapshot_id"]),
-                 "adapter":adapter,"rule":RULE,"reports":reports,"states":state_token})).hexdigest()
+            effects=Counter()
+            for row in states:
+                a=classify(row["manual_status"],before);b=classify(row["manual_status"],target)
+                if a!=b:effects[a+" → "+b]+=1
+            token=sha256(canonical({"before":str(before_id),"target":str(settings_id),"config":target,"scope":str(scope),"revision":current["revision"],"snapshot":str(current["snapshot_id"]),
+                 "adapter":adapter,"rule":rule_for(settings_id),"reports":reports,"states":state_token})).hexdigest()
             blocked=bool(errors or any(totals[k] for k in ("identity_changed","added","removed","merge","split")))
             return {"scope":str(scope),"revision":current["revision"],"snapshot":str(current["snapshot_id"]),
                     "adapter":adapter,"token":token,"counts":dict(totals),"errors":errors,"projections":reports,
-                    "blocked":blocked,"local_positions":len(states),"read_only":True}
+                    "blocked":blocked,"local_positions":len(states),"read_only":True,"settings_id":str(settings_id) if settings_id else None,
+                    "active_settings":str(before_id) if before_id else None,"status_changes":dict(effects),"before":before,"after":target},builds,current
+
+
+    def apply(self,scope,adapter,settings_id,token,actor):
+        scope=uuid(scope);settings_id=uuid(settings_id) if settings_id else None
+        text(actor,200,empty=False)
+        if adapter!=ADAPTER:raise ValueError("unsupported adapter")
+        # Full upper bound includes coexistence, indexes and WAL; same lock as
+        # imports/plans, no writes before successful re-preview and guard.
+        with admitted(self.manager,MAX_PAYLOAD,MAX_ROWS) as (conn,check):
+            view,builds,current=self._preview(conn,scope,adapter,settings_id)
+            if view["token"]!=token:raise RevisionConflict("rules_preview_changed")
+            if view["blocked"]:raise RevisionConflict("rules_identity_conflict")
+            previous=active(conn,scope)
+            if previous==settings_id:return {"revision":current["revision"],"unchanged":True}
+            if conn.execute("SELECT count(*) n FROM rule_activations WHERE scope_id=%s",(scope,)).fetchone()["n"]>=1024:
+                raise ReplayLimit("rule_history_limit")
+            projections=ProjectionStore(self.manager)
+            mapping={}
+            for ref,snapshot,rows in builds:
+                version,normalized,payload=projections._validate(rule_for(settings_id),rows)
+                existing=conn.execute("""SELECT p.id FROM projection_versions p JOIN rule_versions r ON r.id=p.rule_version_id
+                    WHERE p.snapshot_id=%s AND p.sealed AND r.name=%s AND r.normalization_version=%s
+                      AND r.matching_version=%s AND r.status_version=%s ORDER BY p.created_at,p.id LIMIT 1""",(snapshot,*version)).fetchone()
+                new=existing["id"] if existing else projections._build(conn,check,snapshot,version,normalized)
+                # Reuse only an exact identity/coordinate/label match. No silent
+                # mutation of history or loss of local UUIDs.
+                mismatch=conn.execute("""SELECT 1 FROM (
+                    (SELECT sheet_no,row_no,row_version_id,product_id,operation_id,operation_label,source_status,next_operation
+                       FROM operation_observations WHERE projection_id=%s
+                     EXCEPT SELECT sheet_no,row_no,row_version_id,product_id,operation_id,operation_label,source_status,next_operation
+                       FROM operation_observations WHERE projection_id=%s)
+                    UNION ALL
+                    (SELECT sheet_no,row_no,row_version_id,product_id,operation_id,operation_label,source_status,next_operation
+                       FROM operation_observations WHERE projection_id=%s
+                     EXCEPT SELECT sheet_no,row_no,row_version_id,product_id,operation_id,operation_label,source_status,next_operation
+                       FROM operation_observations WHERE projection_id=%s)) d LIMIT 1""",(ref,new,new,ref)).fetchone()
+                if mismatch:raise RevisionConflict("rules_projection_mismatch")
+                mapping[ref]=str(new)
+                conn.execute("UPDATE scope_product_state SET last_projection_id=%s WHERE scope_id=%s AND last_projection_id=%s",(new,scope,ref))
+                check()
+            revision=current["revision"]+1
+            conn.execute("UPDATE scope_current SET revision=%s,projection_id=%s WHERE scope_id=%s",
+                         (revision,mapping[str(current["projection_id"])],scope))
+            conn.execute("""INSERT INTO scope_rule_current(scope_id,settings_id) VALUES(%s,%s)
+               ON CONFLICT(scope_id) DO UPDATE SET settings_id=excluded.settings_id""",(scope,settings_id))
+            conn.execute("""INSERT INTO rule_activations(id,scope_id,before_id,after_id,actor,revision,snapshot_id,projection_map)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",(uuid4(),scope,previous,settings_id,actor,revision,current["snapshot_id"],Jsonb(mapping)))
+            return {"revision":revision,"unchanged":False,"projections":mapping}

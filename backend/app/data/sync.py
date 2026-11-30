@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from .codec import canonical, digest, prepare, text, MAX_ROWS, MAX_PAYLOAD
 from .normalize import normalize, RULE, observed_fields
+from .rule_settings import active,rule_for
 from .snapshots import SnapshotStore,uuid,checksum
 from .projection import ProjectionStore
 from .write import admitted
@@ -160,7 +161,7 @@ class SyncStore:
         # scope revision and local revisions. Recomputed under the same write lock on apply.
         token=digest(canonical({"file":parsed.file_digest,"layout":parsed.schema,"rows":parsed.rows,
             "source":str(source),"scope":str(scope),"at":at.isoformat(),"version":version,"coverage":coverage,
-            "filename":filename,"actor":actor,"rule":RULE,"revision":revision,"local":local_revisions}))
+            "filename":filename,"actor":actor,"rule":rule_for(active(conn,scope)),"revision":revision,"local":local_revisions}))
         summary={"token":token,"revision":revision,"status":status,"errors":errors,"counts":{k:len(v) for k,v in diff.items()},
                  "rows":len(parsed.rows),"observations":len(normalized["mappings"]),
                  "products":len(products),"orders":len({p["order"] for p in products.values()}),
@@ -231,6 +232,7 @@ class SyncStore:
                 snap=self.snapshots._accept_prepared(conn,check,source=source,scope=scope,attempt=attempt,filename=filename,
                     file_digest=parsed.file_digest,actor=actor,coverage=coverage,parser_version="ooxml-1",mapping_version="1",
                     prepared=prepared,source_version=version,source_at=at)
+                rule_version,mappings,_=self.projections._validate(rule_for(active(conn,scope)),normalized['mappings'])
                 projection=self.projections._build(conn,check,snap,rule_version,mappings)
                 observed=conn.execute("""SELECT p.id,p.external_key,pp.first_seen,pp.last_seen
                         FROM projection_presence pp JOIN products p ON p.id=pp.product_id

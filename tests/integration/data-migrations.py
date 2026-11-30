@@ -21,7 +21,7 @@ with psycopg.connect(admin,autocommit=True) as c:
 reset()
 migrate("head")
 with psycopg.connect(dsn) as c:
-    assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0]=="0009_export_presets"
+    assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0]=="0010_rule_settings"
     assert c.execute("SELECT count(*) FROM source_snapshots").fetchone()[0]==0
 print("DATA_EMPTY_MIGRATION_OK")
 reset()
@@ -65,7 +65,7 @@ with TemporaryDirectory() as root:
     migrate("head")
     assert store.reconstruct(snapshot)==before
     with psycopg.connect(dsn) as c:
-        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0]=="0009_export_presets"
+        assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0]=="0010_rule_settings"
         assert c.execute("SELECT plan_note,revision FROM product_local_state WHERE product_id=%s",(product,)).fetchone()==("дек",1)
         assert c.execute("SELECT body FROM product_comments WHERE product_id=%s",(product,)).fetchone()[0]=="preserve"
     assert local.set_state(product,expected_revision=1,actor="employee",plan_kind="cleared")==2
