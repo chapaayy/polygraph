@@ -223,7 +223,7 @@ class Jobs:
                     conn.execute("""UPDATE import_jobs SET state='preview',attempts=0,error_code='preview_changed',
                             updated_at=now() WHERE id=%s""",(oid,))
             except InvalidWorkbook as exc: self.terminal(oid,"failed",str(exc))
-            except InsufficientStorage: self.terminal(oid,"failed","insufficient_storage")
+            except (InsufficientStorage,psycopg.errors.DiskFull): self.terminal(oid,"failed","insufficient_storage")
             except (ImportConflict,JobError,ValueError,KeyError,UnsafeStorage,OSError,TimeoutError) as exc:
                 code=str(exc) if isinstance(exc,(ImportConflict,JobError)) else type(exc).__name__
                 self.terminal(oid,"failed",code[:100])

@@ -7,6 +7,7 @@ type Plan={proposal:Proposal,initial:boolean,local_plan:{kind:string,date:string
 type Preview={token:string,status:string,errors:{code:string,sheet?:number,row?:number,product?:string}[],counts:Record<string,number>,rows:number,orders:number,products:number,observations:number,potential_duplicate_rows:number,requires_shrink_confirmation:boolean,plans:Record<string,Plan>,changes:Record<string,string[]>,details:Record<string,Record<string,{before:unknown[],after:unknown[]}>>,diff:Record<string,string[]>}
 const sources=ref<Source[]>([]), history=ref<Job[]>([]), active=ref<Job|null>(null), preview=ref<Preview|null>(null)
 const scope=ref(''), name=ref(''), scopeName=ref('Основная выгрузка'), sourceAt=ref(''), version=ref(''), coverage=ref('unknown')
+const fileInput=ref<HTMLInputElement|null>(null)
 const selected=ref<File|null>(null), error=ref(''), busy=ref(false), shrink=ref(false), choices=ref<Record<string,string>>({})
 const offset=ref(0), progress=ref(0)
 let timer:ReturnType<typeof setInterval>|undefined, alive=true, polling=false, uploadRequest:XMLHttpRequest|null=null
@@ -46,7 +47,7 @@ async function upload(){
       x.onload=()=>{try{const v=JSON.parse(x.responseText);if(x.status===202)resolve(v);else reject(Error(explain(typeof v.detail==='string'?v.detail:'Ошибка загрузки')))}catch{reject(Error('HTTP '+x.status))}}
       x.onerror=()=>reject(Error('Связь потеряна'));x.onabort=()=>reject(Error('Загрузка отменена'));x.send(file)
     })
-    active.value=result;selected.value=null;await loadHistory()
+    active.value=result;selected.value=null;if(fileInput.value)fileInput.value.value='';await loadHistory()
   }catch(e){fail(e)}finally{uploadRequest=null;busy.value=false}
 }
 async function openJob(id:string){busy.value=true;error.value='';preview.value=null;choices.value={};shrink.value=false;try{active.value=await api<Job>('/'+id);if(active.value.state==='preview')await loadPreview()}catch(e){fail(e)}finally{busy.value=false}}
@@ -63,8 +64,9 @@ async function poll(){
       const old=active.value.state;active.value=await api<Job>('/'+active.value.id)
       if(active.value.state==='preview'&&old!=='preview'){await loadHistory();try{await loadPreview()}catch(e){fail(e)}}
       if(!pending.includes(active.value.state)){await loadHistory();await loadSources()}
-    }else if(active.value?.cleanup_pending&&active.value.state!=='preview'){
-      active.value=await api<Job>('/'+active.value.id)
+    }else if(active.value?.cleanup_pending){
+      const previous=active.value.state;active.value=await api<Job>('/'+active.value.id)
+      if(previous==='preview'&&active.value.state!=='preview'){preview.value=null;await loadHistory()}
     }
   }catch(e){fail(e)}finally{polling=false}
 }
@@ -89,7 +91,7 @@ onUnmounted(()=>{alive=false;if(timer)clearInterval(timer);uploadRequest?.abort(
       <label>Дата и время выгрузки (Самара)<input type="datetime-local" v-model="sourceAt" required step="60"></label>
       <label>Версия источника (необязательно)<input v-model="version" maxlength="200"></label>
       <label>Охват<select v-model="coverage"><option value="unknown">Неизвестный</option><option value="partial">Частичный</option><option value="complete">Полный — отмечать отсутствие</option></select></label>
-      <label>Файл Excel<input type="file" accept=".xlsx" @change="chooseFile" required></label>
+      <label>Файл Excel<input ref="fileInput" type="file" accept=".xlsx" @change="chooseFile" required></label>
       <button :disabled="busy||!selected||!scope">Загрузить</button>
     </form>
     <p class="hint">Дата выгрузки не равна дате загрузки. Отсутствие продукции не означает выполнение.</p>

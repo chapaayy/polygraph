@@ -1,0 +1,69 @@
+name: Import runtime
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/app/import_api.py'
+      - 'backend/app/main.py'
+      - 'backend/app/worker.py'
+      - 'backend/app/data/jobs.py'
+      - 'backend/app/data/xlsx.py'
+      - 'frontend/**'
+      - 'infrastructure/caddy/**'
+      - 'infrastructure/host/backup.py'
+      - 'tests/integration/import-browser.mjs'
+      - 'tests/integration/import-backup-runtime.py'
+      - '.github/workflows/import-runtime.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser-import:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install test dependencies and create padded synthetic XLSX
+        run: |
+          python -m pip install --no-cache-dir -r tests/requirements.txt
+          mkdir -p "$RUNNER_TEMP/polygraph-import-test"
+          python tests/fixtures/generate_example.py "$RUNNER_TEMP/polygraph-import-test/synthetic.xlsx"
+          python - <<'PY'
+          import os,zipfile
+          path=os.environ["RUNNER_TEMP"]+"/polygraph-import-test/synthetic.xlsx"
+          with zipfile.ZipFile(path,"a",compression=zipfile.ZIP_STORED) as z:
+              z.writestr("test-padding.bin",b"p"*(1100*1024))
+          PY
+      - name: Install test deployment once
+        run: sudo env DOMAIN=localhost bash scripts/install.sh
+      - name: Verify HTTPS using actual CA
+        run: sudo curl --fail --silent --show-error --cacert /opt/print/storage/infrastructure/caddy/data/caddy/pki/authorities/local/root.crt https://localhost/api/ready | grep -q ready
+      - name: Prepare real Chromium
+        working-directory: frontend
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.52.0
+          npx playwright install --with-deps chromium
+      - name: Browser import, repeat and cancellation
+        run: |
+          export POLYGRAPH_TEST_ADMIN_PASSWORD="$(sudo cat /run/polygraph-bootstrap/initial-admin-password)"
+          export POLYGRAPH_TEST_XLSX="$RUNNER_TEMP/polygraph-import-test/synthetic.xlsx"
+          node tests/integration/import-browser.mjs
+      - name: Actual worker, pending-confirmation backup and verified restore
+        run: sudo env PYTHONDONTWRITEBYTECODE=1 python3 tests/integration/import-backup-runtime.py "$RUNNER_TEMP/polygraph-import-test/synthetic.xlsx"
+      - name: Diagnostics
+        if: failure()
+        run: |
+          sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml logs --tail 30 api worker caddy || true
+      - name: Cleanup test deployment and fixture
+        if: always()
+        run: |
+          sudo systemctl stop polygraph.service || true
+          rm -rf "$RUNNER_TEMP/polygraph-import-test"

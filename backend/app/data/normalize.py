@@ -62,7 +62,8 @@ def observed_fields(layout,sheet,cells):
     for i,c in enumerate(columns):
         label=heading(c["header"])
         if i==0 or label in ("Номер","Заявка"): continue
-        key=label if label in HEADERS else f"Доп. столбец {c['index']}: {label or 'без заголовка'}"
+        if label not in HEADERS and (cells[i]['kind'] in ('blank','missing') or scalar(cells[i])==''): continue
+        key=label if label in HEADERS else f"Доп. столбец {c['index']}: {label[:120] or 'без заголовка'}"
         # Styles are raw facts but not production changes.
         v={k:x for k,x in cells[i].items() if k not in ("number_format","excel_serial")}
         result[key]=v

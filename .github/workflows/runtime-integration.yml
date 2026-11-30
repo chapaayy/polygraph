@@ -3,11 +3,13 @@ on:
   push:
     branches: [main]
     paths:
-      - 'backend/**'
-      - '!backend/app/data/**'
-      - '!backend/migrations/versions/**'
+      - 'backend/app/storage/**'
+      - 'backend/app/config.py'
+      - 'backend/app/auth.py'
+      - 'backend/app/worker_health.py'
+      - 'backend/Dockerfile'
+      - 'backend/requirements.txt'
       - 'backend/migrations/versions/0001_storage.py'
-      - 'frontend/**'
       - 'infrastructure/**'
       - 'scripts/install.sh'
       - 'compose.yaml'
