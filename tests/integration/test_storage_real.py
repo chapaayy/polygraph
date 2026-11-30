@@ -206,3 +206,32 @@ class RealStorage(unittest.TestCase):
         result=m.reconcile()["cache"]
         self.assertEqual((result["missing"],result["unknown"]),(1,1))
         self.assertTrue((directory/"unknown").exists())
+
+    def test_infrastructure_headroom_real_volume(self):
+        v=os.statvfs(ROOT)
+        available=v.f_bavail*v.f_frsize
+        m=StorageManager(DSN,Paths(ROOT,identity=IDENTITY,require_mount=True),
+                         reserve_bytes=4*MIB,reserve_inodes=10,
+                         infrastructure_bytes=available-4*MIB)
+        with self.assertRaises(InsufficientStorage):
+            with m.open_temp("uploads",uuid4(),4096):
+                self.fail("admitted into PG headroom")
+        self.assertEqual(self.count(),0)
+        self.assertEqual(list((Path(ROOT)/CATEGORIES["uploads"].path).iterdir()),[])
+
+    def test_periodic_reclaims_abandoned_without_ttl(self):
+        ctx=mp.get_context("spawn")
+        rx,tx=ctx.Pipe(duplex=False)
+        p=ctx.Process(target=crash,args=(tx,))
+        p.start();tx.close()
+        try:
+            self.assertTrue(rx.poll(30))
+            oid=rx.recv()
+            p.join(20)
+            self.assertEqual(p.exitcode,-signal.SIGKILL)
+            self.assertEqual(service().cleanup()["deleted"],1)
+            self.assertEqual(self.count(),0)
+            self.assertFalse((Path(ROOT)/CATEGORIES["uploads"].path/oid).exists())
+        finally:
+            rx.close()
+            if p.is_alive(): p.kill();p.join()

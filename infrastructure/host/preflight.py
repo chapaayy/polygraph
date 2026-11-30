@@ -11,7 +11,7 @@ import subprocess
 from collections import defaultdict
 from backend.app.storage.host import filesystem, _open_root, _mount_id, GIB
 from backend.app.storage.paths import Paths
-from backend.app.storage.catalog import CATEGORIES, MIB
+from backend.app.storage.catalog import CATEGORIES, MIB, PG_OPERATIONAL_HEADROOM
 from infrastructure.host.settings import read_config
 
 def docker_root():
@@ -60,7 +60,7 @@ def main():
         docker=docker_root()
         # Standard Docker/containerd layout only. Nonstandard external mounts
         # require explicit reviewed configuration before update.
-        targets=[(root,512*MIB if args.mode=="start" else 2*GIB,4096),
+        targets=[(root,PG_OPERATIONAL_HEADROOM+(512*MIB if args.mode=="start" else 2*GIB),4096),
                  (str(Path(c["CONFIG_ROOT"]).parent),128*MIB,2048),
                  ("/",128*MIB,2048),
                  (docker,128*MIB if args.mode=="start" else 4*GIB,50000)]

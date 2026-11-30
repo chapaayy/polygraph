@@ -175,4 +175,80 @@ trap - EXIT
 sudo curl --fail --silent --show-error --cacert "$CA" https://localhost/api/ready | grep -q ready
 echo STAGE1_GUARD_RUNTIME_OK
 
+# Actual PostgreSQL temp-file spill and configured limit (non-superuser connection).
+dc exec -T api python - <<'PY'
+import psycopg
+from backend.app.config import dsn
+with psycopg.connect(dsn(),autocommit=True) as c:
+    assert c.execute("SHOW temp_file_limit").fetchone()[0]=="64MB"
+    assert c.execute("SHOW max_parallel_workers_per_gather").fetchone()[0]=="0"
+    c.execute("SET work_mem='64kB'")
+    assert c.execute("SELECT count(*) FROM (SELECT md5(g::text) v FROM generate_series(1,100000) g ORDER BY v OFFSET 0) s").fetchone()[0]==100000
+    try:
+        c.execute("SELECT count(*) FROM (SELECT repeat(md5(g::text),8) v FROM generate_series(1,500000) g ORDER BY v OFFSET 0) s").fetchone()
+    except psycopg.errors.DiskFull as e:
+        assert "temp_file_limit" in str(e), str(e)
+    else: raise AssertionError("query exceeded temp limit without refusal")
+    assert c.execute("SELECT 1").fetchone()[0]==1
+print("PG_TEMP_LIMIT_OK")
+PY
+host -m infrastructure.host.guard --config "$CONFIG" --force-details
+sudo python3 - <<'PY'
+import json
+s=json.load(open("/run/polygraph-host/guard.json"))
+assert s["details"]["postgres_sql"]["status"]=="measured"
+assert s["details"]["postgres_sql"]["value"]["temp_bytes_since_reset"]>0
+assert s["filesystems"]["storage"]["infrastructure_headroom"]==3*1024**3
+print("PG_TEMP_ACCOUNTED_OK")
+PY
+# Real offline reset, old password AND previously signed cookie must fail.
+# Passwords exist only inside this process and are sent via stdin; never args/logs.
+sudo python3 - "$BASE" <<'PY'
+import json,ssl,urllib.request,urllib.error,http.cookiejar,sys,subprocess,secrets,os
+from pathlib import Path
+base=Path(sys.argv[1])
+config=str(base/"config/deployment.env")
+ctx=ssl.create_default_context(cafile=str(base/"storage/infrastructure/caddy/data/caddy/pki/authorities/local/root.crt"))
+def client():
+    return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx),urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def request(opener,path,data=None,status=200):
+    req=urllib.request.Request("https://localhost"+path,data=json.dumps(data).encode() if data is not None else None,headers={"Origin":"https://localhost","Content-Type":"application/json"})
+    try:
+        with opener.open(req,timeout=20) as r:
+            assert r.status==status
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        assert e.code==status,(e.code,status)
+old=Path("/run/polygraph-bootstrap/initial-admin-password").read_text().strip()
+new=secrets.token_urlsafe(24)
+old_client=client()
+assert request(old_client,"/api/login",{"password":old})["authenticated"]
+assert request(old_client,"/api/session")["role"]=="admin"
+cmd=[sys.executable,"-m","infrastructure.host.reset_admin","--config",config]
+env=dict(os.environ,PYTHONDONTWRITEBYTECODE="1")
+def reset():
+    return subprocess.run(cmd,cwd=base/"current",env=env,input=new+"\n"+new+"\n",text=True,capture_output=True,start_new_session=True,timeout=60)
+denied=reset()
+assert denied.returncode!=0 and "stop polygraph.service first" in denied.stderr
+subprocess.run(["systemctl","stop","polygraph.service"],check=True,timeout=120)
+# With all application containers and PG stopped, guard runs independently.
+subprocess.run(["systemctl","start","polygraph-storage-guard.service"],check=True,timeout=60)
+subprocess.run([sys.executable,"-m","infrastructure.host.guard","--config",config,"--force-details"],cwd=base/"current",env=env,check=True,timeout=60)
+s=json.loads(Path("/run/polygraph-host/guard.json").read_text())
+assert s["filesystems"]["storage"]["available"]>0
+assert s["details"]["postgres_sql"]["status"]=="unavailable"
+print("HOST_GUARD_WITHOUT_APP_OK",flush=True)
+done=reset()
+assert done.returncode==0, "offline reset failed: "+str(done.returncode)
+assert not Path("/run/polygraph-bootstrap/initial-admin-password").exists()
+subprocess.run(["systemctl","start","polygraph.service"],check=True,timeout=240)
+request(old_client,"/api/session",status=401)
+request(client(),"/api/login",{"password":old},401)
+fresh=client()
+assert request(fresh,"/api/login",{"password":new})["authenticated"]
+assert request(fresh,"/api/session")["role"]=="admin"
+print("OFFLINE_ADMIN_RESET_OK")
+PY
+dc exec -T postgres psql -XAt -U postgres -d polygraph -c 'SELECT value FROM stage1_probe' | grep -qx preserved
+
 echo STAGE1_RUNTIME_SMOKE_OK

@@ -34,3 +34,8 @@ CATEGORIES = MappingProxyType({
 })
 TEMPORARY_POOL = 512*MIB
 MANAGED = tuple(k for k, v in CATEGORIES.items() if v.cleanup == "managed")
+
+# Additional operational headroom for PostgreSQL, separate from OS protection.
+# 30 connections * 64 MiB per backend temp + 512 MiB WAL working margin +
+# 256 MiB catalog/index/checkpoint allowance, rounded up. Not a WAL hard cap.
+PG_OPERATIONAL_HEADROOM = 3*1024*MIB

@@ -12,7 +12,7 @@ import subprocess
 import stat
 import time
 from backend.app.storage.host import filesystem,measure_tree,GIB
-from backend.app.storage.catalog import CATEGORIES
+from backend.app.storage.catalog import CATEGORIES, PG_OPERATIONAL_HEADROOM
 from backend.app.storage.paths import Paths
 from infrastructure.host.settings import read_config
 from infrastructure.host.preflight import docker_root,validate_tree
@@ -34,12 +34,15 @@ def resources(c):
     targets={"os":"/","storage":root,"deployment":str(Path(c["CONFIG_ROOT"]).parent),"docker":docker_root()}
     if os.path.isdir("/var/lib/containerd"): targets["containerd"]="/var/lib/containerd"
     result={}
+    storage_device=filesystem(root).device
     for name,path in targets.items():
         fs=filesystem(path)
         rb=max(5*GIB,(fs.total+9)//10);ri=max(1024,(fs.inode_total+19)//20)
+        headroom=PG_OPERATIONAL_HEADROOM if fs.device==storage_device else 0
         result[name]={**asdict(fs),"reserve":rb,"inode_reserve":ri,
-                      "allowed":fs.available>=rb and fs.inode_available>=ri,
-                      "warning":fs.available<2*rb or fs.inode_available<2*ri}
+                      "infrastructure_headroom":headroom,
+                      "allowed":fs.available>=rb+headroom and fs.inode_available>=ri,
+                      "warning":fs.available<2*rb+headroom or fs.inode_available<2*ri}
     return result
 
 def pg_diagnostics(config):

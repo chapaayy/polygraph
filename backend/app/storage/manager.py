@@ -44,9 +44,12 @@ class Object:
     category: str
 
 class StorageManager:
-    def __init__(self, dsn, paths: Paths, *, reserve_bytes=None, reserve_inodes=None, admission_gate=None):
+    def __init__(self, dsn, paths: Paths, *, reserve_bytes=None, reserve_inodes=None, admission_gate=None, infrastructure_bytes=0):
         self.dsn, self.paths = dsn, paths
         self.admission_gate=admission_gate
+        if type(infrastructure_bytes) is not int or infrastructure_bytes < 0:
+            raise ValueError('invalid infrastructure headroom')
+        self.infrastructure_bytes=infrastructure_bytes
         self.reserve_bytes, self.reserve_inodes = reserve_bytes, reserve_inodes
         for v in (reserve_bytes, reserve_inodes):
             if v is not None and (type(v) is not int or v <= 0):
@@ -71,7 +74,7 @@ class StorageManager:
             raise UnsafeStorage("filesystem metrics unavailable")
         device = os.fstat(fd).st_dev
         outstanding = conn.execute("SELECT coalesce(sum(remaining_bytes),0) AS b, coalesce(sum(remaining_inodes),0) AS i FROM storage_objects WHERE device=%s", (device,)).fetchone()
-        if available-rb-outstanding["b"]-extra < 0 or s.f_favail-ri-outstanding["i"]-inodes < 0:
+        if available-rb-self.infrastructure_bytes-outstanding["b"]-extra < 0 or s.f_favail-ri-outstanding["i"]-inodes < 0:
             raise InsufficientStorage("filesystem protective reserve would be violated")
 
     def _reserve(self, directory, category, task_id, maximum, oid, lease):
@@ -195,7 +198,7 @@ class StorageManager:
             _sync(directory)
         except Exception as exc:
             with self.transaction() as conn:
-                conn.execute("UPDATE storage_objects SET state='cleanup_pending', error_code=%s,expires_at=now()+interval '5 minutes',updated_at=now() WHERE id=%s",(type(exc).__name__,obj.id))
+                conn.execute("UPDATE storage_objects SET state='cleanup_pending', remaining_bytes=0, remaining_inodes=0, error_code=%s,expires_at=now()+interval '5 minutes',updated_at=now() WHERE id=%s",(type(exc).__name__,obj.id))
             raise
         with self.transaction() as conn:
             conn.execute("DELETE FROM storage_objects WHERE id=%s AND state='deleting'",(obj.id,))
@@ -212,10 +215,10 @@ class StorageManager:
                 try:
                     with self.paths.category(root,category,exclusive=True,blocking=False) as directory:
                         with self.transaction() as conn:
-                            rows=conn.execute("SELECT id FROM storage_objects WHERE category=%s AND (expires_at<=now() OR (%s AND state IN ('reserved','staging','deleting'))) ORDER BY expires_at LIMIT 128",(category,startup)).fetchall()
+                            rows=conn.execute("SELECT id FROM storage_objects WHERE category=%s AND (expires_at<=now() OR state IN ('reserved','staging','deleting')) ORDER BY expires_at LIMIT 128",(category,)).fetchall()
                         for row in rows:
                             try:
-                                results["deleted"]+=int(self._remove(directory,Object(row["id"],category),expired_only=not startup))
+                                results["deleted"]+=int(self._remove(directory,Object(row["id"],category),expired_only=False))
                             except (OSError,UnsafeStorage):
                                 results["errors"]+=1
                 except BlockingIOError:
