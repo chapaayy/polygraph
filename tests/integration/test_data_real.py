@@ -1,0 +1,179 @@
+"""Real PostgreSQL 16 acceptance of the stage-2 data layer."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from uuid import uuid4
+from datetime import datetime,date,time,timezone
+from unittest.mock import patch
+import psycopg
+from psycopg.rows import dict_row
+from openpyxl import load_workbook
+from backend.app.data.snapshots import SnapshotStore
+from backend.app.data.projection import ProjectionStore
+from backend.app.data.local import LocalStore,RevisionConflict
+from backend.app.storage.manager import StorageManager,InsufficientStorage
+from backend.app.storage.paths import Paths
+from backend.app.data.write import budget
+from backend.app.data.codec import canonical
+from fixtures.generate_example import generate
+
+DSN=os.environ["POLYGRAPH_DATA_TEST_DSN"]
+MIB=1024**2
+RULE={"name":"provisional","normalization_version":"1","matching_version":"1","status_version":"unknown"}
+
+def typed(v):
+    if v is None: return {"kind":"blank"}
+    if isinstance(v,datetime): return {"kind":"datetime","value":v.isoformat()}
+    if isinstance(v,date): return {"kind":"date","value":v.isoformat()}
+    if isinstance(v,time): return {"kind":"time","value":v.isoformat()}
+    if isinstance(v,bool): return {"kind":"boolean","value":v}
+    if isinstance(v,(int,float)): return {"kind":"number","value":repr(v)}
+    return {"kind":"text","value":v}
+
+def fixture():
+    # Test-only adapter; production parser/raw numeric XML lexemes are stage 3.
+    with tempfile.TemporaryDirectory() as d:
+        path=Path(d)/"synthetic.xlsx"
+        generate(path)
+        wb=load_workbook(path,read_only=True)
+        try:
+            rows=list(wb.active.values)
+            header=rows.pop(0)
+            schema={"format":"xlsx-values-v1","date_system":"1900","sheets":[
+                {"name":wb.active.title,"header_row":1,"columns":[{"index":i,"header":typed(x)} for i,x in enumerate(header,1)]}]}
+            return schema,[(1,i,[typed(x) for x in row]) for i,row in enumerate(rows,2)]
+        finally: wb.close()
+
+class RealData(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.identity=str(uuid4())
+        Path(self.tmp.name,".polygraph-storage").write_text(self.identity)
+        self.manager=StorageManager(DSN,Paths(self.tmp.name,identity=self.identity),reserve_bytes=MIB,reserve_inodes=10)
+        self.store=SnapshotStore(self.manager)
+        self.source,self.scope=self.store.create_source("synthetic "+self.identity,"default")
+        self.schema,self.rows=fixture()
+
+    def accept(self,rows=None,**overrides):
+        args=dict(source=self.source,scope=self.scope,attempt=uuid4(),filename="synthetic.xlsx",
+                  file_digest="a"*64,actor="test",coverage="unknown",parser_version="test1",
+                  mapping_version="test1",schema=self.schema,rows=self.rows if rows is None else rows)
+        args.update(overrides)
+        return self.store.accept(**args)
+
+    def query(self,sql,params=()):
+        with psycopg.connect(DSN,row_factory=dict_row) as c:
+            return c.execute(sql,params).fetchall()
+
+    def test_snapshot_roundtrip_dedup_and_order(self):
+        # Include identical rows at distinct coordinates, an unknown column,
+        # explicit missing/blank, exact numeric lexeme and formula cache.
+        self.schema["sheets"][0]["columns"].append({"index":19,"header":{"kind":"text","value":"Future field"}})
+        rows=[(s,r,v+[{"kind":"missing"}]) for s,r,v in self.rows]
+        rows[0][2][0]={"kind":"number","value":"1.1200000000000001"}
+        rows[0][2][-1]={"kind":"formula","expression":"=1+1","cached":{"kind":"number","value":"2"}}
+        rows.append((1,40,rows[0][2]))
+        a=self.accept(rows)
+        h,actual=self.store.reconstruct(a)
+        self.assertEqual(h["layout"],self.schema)
+        self.assertEqual([(x["sheet_no"],x["row_no"],x["cells"]) for x in actual],rows)
+        self.assertEqual(actual[0]["row_version_id"],actual[-1]["row_version_id"])
+        self.assertEqual(actual[0]["cells"][1]["value"],"000900001")
+        b=self.accept(rows,source_version="newer",file_digest="b"*64)
+        h2,_=self.store.reconstruct(b)
+        self.assertNotEqual(a,b);self.assertEqual(h["composition_id"],h2["composition_id"])
+        rev=[(s,r,v) for (s,r,_),(_,_,v) in zip(rows,reversed(rows))]
+        c=self.accept(rev)
+        h3,actual3=self.store.reconstruct(c)
+        self.assertEqual(h["content_digest"],h3["content_digest"])
+        self.assertNotEqual(h["order_digest"],h3["order_digest"])
+        self.assertEqual([x["cells"] for x in actual3],[v for _,_,v in rev])
+        self.assertEqual(self.query("SELECT count(*) n FROM source_row_versions WHERE schema_id=%s",(h["schema_id"],))[0]["n"],33)
+        attempt=uuid4()
+        d=self.accept(rows,attempt=attempt)
+        self.assertEqual(d,self.accept(rows,attempt=attempt))
+        with self.assertRaises(ValueError): self.accept(rev,attempt=attempt)
+
+    def test_hash_collision_checks_actual_equality(self):
+        # Deliberately force the rare collision branch; all inserts/reads use real PG.
+        rows=self.rows[:2]
+        with patch("backend.app.data.snapshots.digest",return_value="f"*64):
+            a=self.accept(rows)
+            b=self.accept([(1,2,rows[1][2]),(1,3,rows[0][2])])
+            h,ar=self.store.reconstruct(a);h2,br=self.store.reconstruct(b)
+            self.assertNotEqual(h["composition_id"],h2["composition_id"])
+            self.assertNotEqual(ar[0]["row_version_id"],ar[1]["row_version_id"])
+            self.assertEqual(ar[0]["row_version_id"],br[1]["row_version_id"])
+            self.assertEqual(ar[0]["cells"],rows[0][2])
+            self.assertEqual(br[0]["cells"],rows[1][2])
+
+    def test_immutable_database_guards(self):
+        a=self.accept()
+        h,rows=self.store.reconstruct(a)
+        for sql,params in [
+            ("UPDATE source_row_versions SET cells='[]' WHERE id=%s",(rows[0]["row_version_id"],)),
+            ("DELETE FROM source_snapshots WHERE id=%s",(a,)),
+            ("UPDATE source_schemas SET layout='{}' WHERE id=%s",(h["schema_id"],)),
+            ("DELETE FROM snapshot_membership WHERE composition_id=%s",(h["composition_id"],)),
+            ("INSERT INTO snapshot_membership(composition_id,schema_id,sheet_no,row_no,row_version_id) VALUES(%s,%s,1,100,%s)",(h["composition_id"],h["schema_id"],rows[0]["row_version_id"])),
+            ("TRUNCATE source_row_versions CASCADE",()),
+        ]:
+            with self.subTest(sql=sql),self.assertRaises(psycopg.errors.ObjectNotInPrerequisiteState):
+                self.query(sql,params)
+        self.assertEqual(self.store.reconstruct(a)[1],rows)
+
+    def test_projection_and_local_replay(self):
+        a=self.accept()
+        maps=[{"sheet_no":s,"row_no":r,"order_key":v[17]["value"],"product_key":v[1]["value"],
+               "operation_label":v[13]["value"],"source_status":v[14]["value"],"next_operation":v[15]["value"]} for s,r,v in self.rows]
+        ps=ProjectionStore(self.manager)
+        p=ps.build(a,rule=RULE,mappings=maps)
+        q=self.query("""SELECT o.id order_id,p.id product_id,p.external_key,ob.operation_id,ob.operation_label
+            FROM operation_observations ob JOIN products p ON p.id=ob.product_id JOIN orders o ON o.id=p.order_id
+            WHERE ob.projection_id=%s ORDER BY ob.row_no""",(p,))
+        self.assertEqual((len({x["order_id"] for x in q}),len({x["product_id"] for x in q}),len(q)),(21,32,33))
+        self.assertEqual(q[-1]["product_id"],q[-2]["product_id"])
+        self.assertNotEqual(q[-1]["operation_label"],q[-2]["operation_label"])
+        self.assertTrue(all(x["operation_id"] is None for x in q))
+        product=q[-1]["product_id"]
+        local=LocalStore(self.manager)
+        self.assertEqual(local.set_state(product,expected_revision=0,actor="employee",plan_kind="date",plan_date=date(2026,12,4),priority=3),1)
+        local.comment(product,"employee","keep this")
+        self.assertEqual(local.set_state(product,expected_revision=1,actor="employee",plan_kind="cleared",priority=3),2)
+        with self.assertRaises(RevisionConflict): local.set_state(product,expected_revision=1,actor="other",plan_kind="unset")
+        second=ps.build(a,rule={**RULE,"matching_version":"2"},mappings=maps)
+        self.assertNotEqual(p,second)
+        self.assertEqual(self.query("SELECT product_id FROM operation_observations WHERE projection_id=%s ORDER BY row_no",(second,))[-1]["product_id"],product)
+        self.assertEqual(self.query("SELECT plan_kind,revision,priority FROM product_local_state WHERE product_id=%s",(product,))[0],
+                         {"plan_kind":"cleared","revision":2,"priority":3})
+        self.assertEqual(self.query("SELECT count(*) n FROM product_local_history WHERE product_id=%s",(product,))[0]["n"],2)
+        self.assertEqual(self.query("SELECT body FROM product_comments WHERE product_id=%s",(product,))[0]["body"],"keep this")
+        with self.assertRaises(psycopg.errors.ObjectNotInPrerequisiteState):
+            self.query("UPDATE operation_observations SET operation_label='changed' WHERE projection_id=%s",(p,))
+        self.assertEqual(self.store.reconstruct(a)[0]["row_count"],33)
+
+    def test_real_growth_and_admission(self):
+        def metrics():
+            return self.query("""SELECT pg_database_size(current_database()) AS db,
+                (SELECT sum(pg_indexes_size(relid)) FROM pg_stat_user_tables) AS indexes,
+                pg_current_wal_insert_lsn()::text AS lsn""")[0]
+        before=metrics()
+        # Small payload with distinct values that cause actual relation/index growth.
+        rows=[(1,i+2,[{"kind":"text","value":f"test-{i:04d}-"+("x"*1024)}]+self.rows[i%33][2][1:]) for i in range(160)]
+        a=self.accept(rows)
+        after=metrics()
+        wal=self.query("SELECT pg_wal_lsn_diff(%s::pg_lsn,%s::pg_lsn) AS n",(after["lsn"],before["lsn"]))[0]["n"]
+        actual=after["db"]-before["db"]
+        self.assertGreater(actual,0)
+        self.assertGreaterEqual(after["indexes"],before["indexes"])
+        self.assertGreater(wal,0)
+        bound=budget(len(canonical(rows)),len(rows))
+        self.assertLess(actual+wal,bound)
+        print(f"DATA_GROWTH db_delta={actual} index_delta={after['indexes']-before['indexes']} wal_delta={wal} peak_budget={bound}")
+        v=os.statvfs(self.tmp.name)
+        denied=SnapshotStore(StorageManager(DSN,Paths(self.tmp.name,identity=self.identity),
+                                            reserve_bytes=v.f_bavail*v.f_frsize,reserve_inodes=10))
+        with self.assertRaises(InsufficientStorage): denied.create_source("denied","default")
+        self.assertEqual(self.store.reconstruct(a)[0]["row_count"],160)

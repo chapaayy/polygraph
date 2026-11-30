@@ -1,0 +1,60 @@
+name: Data integration
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/app/data/**'
+      - 'backend/app/storage/**'
+      - 'backend/app/config.py'
+      - 'backend/migrations/**'
+      - 'backend/alembic.ini'
+      - 'backend/requirements.txt'
+      - 'tests/integration/test_data_real.py'
+      - 'tests/integration/data-migrations.py'
+      - 'tests/fixtures/**'
+      - '.github/workflows/data-integration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres-data:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: integration-only
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      POLYGRAPH_DATA_ADMIN_DSN: postgresql://postgres:integration-only@127.0.0.1:5432/postgres
+      POLYGRAPH_DATA_TEST_DSN: postgresql://polygraph:integration-only-app@127.0.0.1:5432/polygraph
+      POLYGRAPH_DATA_DISPOSABLE: "1"
+      PGHOST: 127.0.0.1
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install data test dependencies
+        run: python -m pip install --no-cache-dir -r backend/requirements.txt -r tests/requirements.txt
+      - name: Real Alembic empty and populated upgrades
+        run: |
+          umask 077
+          printf '%s' integration-only-app > "$RUNNER_TEMP/polygraph-test-password"
+          export DB_PASSWORD_FILE="$RUNNER_TEMP/polygraph-test-password"
+          PYTHONPATH=. python tests/integration/data-migrations.py
+          rm "$DB_PASSWORD_FILE"
+      - name: Real source facts, projections, local history and storage growth
+        run: PYTHONPATH=.:tests python -m unittest discover -s tests/integration -p 'test_data_real.py' -v

@@ -1,6 +1,6 @@
 # Логическая модель данных
 
-Не утверждает физический SQL до этапа 2. UUID стабильны; внешние номера — текст, включая ведущие нули. Ключи ограничены источником, а присутствие — scope.
+Физическая схема этапа 2 реализуется в Alembic 0002_data. UUID стабильны; внешние номера — текст, включая ведущие нули. Ключи ограничены источником, а присутствие — scope.
 
 | Слой | Сущности и связи |
 |---|---|
@@ -10,3 +10,8 @@
 | Сервисные | users, roles, permissions, audit_events, saved_views, export_presets (версия схемы/правил), jobs, storage_registry, storage_reservations, storage_metrics; durable host update journal отдельно от PG |
 
 Уникальность номера продукции в рамках источника предварительна. Заявка может включать несколько позиций, позиция — несколько наблюдений, одинаковое имя операции не является ID. Не суммировать тираж на уровне наблюдений. Не удалять идентичные строки как технический дубль без утверждения; сохранять мультимножество и порядок. Новизна относительно импорта/периода, не вечный флаг. Исторический снимок не заменяет актуальный. Отсутствие при полном scope — отдельный признак, при частичном не меняется. Старые события неизменяемы. Хранить логическую реконструкцию, не бинарный оригинал или полные XML/ZIP. Все записи PG оцениваются с WAL/index/temp и резервом.
+
+## Реализация этапа 2
+- Source schemas (logical XLSX-values-v1) encode date system, ordered sheets/columns, header positions/typed cells; rows contain original sheet/row coordinates and typed JSON values. Missing vs blank, text leading zeros/trailing spaces, exact numeric lexeme (string), ISO date/time and optional Excel serial, formula expression and cached typed value, unknown header. No binary file, full XML or styles archive. Parser adapter must supply raw lexemes; production parser is stage 3.
+- Schema and row hashes are lookup indexes, NOT uniqueness alone; verify canonical bytes. Sealed compositions deduplicate identical ordered membership; ordered and unordered multiset hashes use stable version UUIDs within a schema/database, compare membership on collisions. Reordered rows preserve positions, same content hash; identical occurrences retain distinct coordinates. New accepted import can reference same composition. Attempt UUID retry verifies metadata and composition; source freshness/no-op/version conflict policy is stage 3, not implicit here.
+- Database triggers reject UPDATE/DELETE/TRUNCATE of accepted facts/history, and additions to sealed compositions/projections; trust DB owner/migrations not hostile privileged SQL. Snapshot/projection build transactional, no visible partial state through Store. Stable identities scoped by source and order; operation ID only explicit when known, observations always reference exact raw membership. No silent global matching, absence/completion, projection activation, automatic merge/split. Current projection activation, identity conflict UI and change event calculation are stages 3/6. Local state keyed by stable product UUID, explicit unset/cleared/date/note, revision/author/history/comments independent of reprocessing. Stage 2 does not initialize user plan from raw; stage 3 policy will propose it.
