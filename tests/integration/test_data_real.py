@@ -458,3 +458,56 @@ class RealSync(unittest.TestCase):
         self.assertEqual(r["revision"],2)
         self.assertEqual(self.current_product("000999999")["presence"],"present")
         self.assertEqual(self.event_count(),34)
+
+
+    def test_production_query_and_atomic_planning(self):
+        from backend.app.data.production import ProductionStore,COLUMNS
+        from backend.app.data.planning import set_plans,preferences
+        from backend.app.data.local import RevisionConflict
+        from datetime import date
+        self.first()
+        store=ProductionStore(self.manager)
+        q=store.query(self.scope,sort="number",limit=10)
+        self.assertEqual(q["total"],32)
+        self.assertEqual(len(q["rows"]),10)
+        self.assertEqual(q["rows"][0]["number"],"000900001")
+        self.assertEqual(q["rows"][0]["fields"]["quantity"],["100"])
+        self.assertEqual(len(q["columns"]),len(COLUMNS))
+        second=store.query(self.scope,sort="number",limit=10,offset=10)
+        self.assertEqual(second["rows"][0]["number"],"000900011")
+        tail=store.query(self.scope,search="000900032")
+        self.assertEqual(tail["total"],1)
+        p=tail["rows"][0]
+        self.assertEqual(p["operation_count"],2)
+        self.assertEqual(p["fields"]["quantity"],["131"])
+        self.assertEqual(len(p["fields"]["operation"]),2)
+        detail=store.observations(self.scope,p["product_id"])
+        self.assertEqual(detail["total"],2)
+        self.assertEqual(len(detail["observations"]),2)
+        self.assertEqual(store.query(self.scope,search="000900032",operation=p["fields"]["operation"][1])["total"],1)
+        self.assertEqual(store.query(self.scope,search="000900032",manager="нет такого")["total"],0)
+        self.assertEqual(store.query(self.scope,search="%")["total"],0)
+        sorted_q=store.query(self.scope,sort="quantity",direction="desc",limit=1)
+        self.assertEqual(sorted_q["rows"][0]["number"],"000900032")
+        grouped=store.query(self.scope,group="manager",limit=5)
+        self.assertTrue(all(x["group_key"] for x in grouped["rows"]))
+        a,b=q["rows"][:2]
+        items=[{"product_id":str(x["product_id"]),"revision":x["local_revision"]} for x in (a,b)]
+        today=datetime.now(__import__("zoneinfo").ZoneInfo("Europe/Samara")).date()
+        LocalStore(self.manager).set_state(a["product_id"],expected_revision=a["local_revision"],actor="test",plan_kind="date",
+                        plan_date=today,priority=7,manual_status="manual",assignment="employee")
+        with self.assertRaises(RevisionConflict):set_plans(self.manager,items,actor="test",kind="cleared")
+        self.assertEqual(store.query(self.scope,search=b["number"])["rows"][0]["local_revision"],b["local_revision"])
+        items[0]["revision"]+=1
+        set_plans(self.manager,items,actor="test",kind="date",plan_date=today)
+        updated=store.query(self.scope,search=a["number"],plan="today")["rows"][0]
+        self.assertEqual(updated["priority"],7)
+        self.assertEqual(updated["manual_status"],"manual")
+        self.assertEqual(updated["assignment"],"employee")
+        self.assertEqual(updated["fields"]["deadline"],["2026-12-01"])
+        self.assertTrue(store.history(self.scope,a["product_id"])["local"])
+        settings={"columns":[{"key":"number","width":150,"visible":True},{"key":"plan","width":100,"visible":False}],
+                  "sort":"number","direction":"desc","group":"order","scope":str(self.scope)}
+        saved=preferences(self.manager,"test-"+str(self.scope),settings,0)
+        self.assertEqual(saved,preferences(self.manager,"test-"+str(self.scope)))
+        with self.assertRaises(RevisionConflict):preferences(self.manager,"test-"+str(self.scope),settings,0)

@@ -87,10 +87,10 @@ onUnmounted(()=>{alive=false;if(timer)clearInterval(timer);uploadRequest?.abort(
     </details>
     <details v-else><summary>Добавить источник</summary><form class="import-form" @submit.prevent="createSource"><label>Название<input v-model="name" required maxlength="200"></label><label>Набор<input v-model="scopeName" required maxlength="200"></label><button :disabled="busy">Создать</button></form></details>
     <form class="import-form" @submit.prevent="upload">
-      <label>Источник<select v-model="scope" required><option value="" disabled>Выберите источник</option><option v-for="s in sources" :key="s.scope_id" :value="s.scope_id">{{s.name}} — {{s.scope_key}}</option></select></label>
+      <label>Источник<select id="import-source" aria-label="Источник" v-model="scope" required><option value="" disabled>Выберите источник</option><option v-for="s in sources" :key="s.scope_id" :value="s.scope_id">{{s.name}} — {{s.scope_key}}</option></select></label>
       <label>Дата и время выгрузки (Самара)<input type="datetime-local" v-model="sourceAt" required step="60"></label>
       <label>Версия источника (необязательно)<input v-model="version" maxlength="200"></label>
-      <label>Охват<select v-model="coverage"><option value="unknown">Неизвестный</option><option value="partial">Частичный</option><option value="complete">Полный — отмечать отсутствие</option></select></label>
+      <label>Охват<select id="import-coverage" aria-label="Охват" v-model="coverage"><option value="unknown">Неизвестный</option><option value="partial">Частичный</option><option value="complete">Полный — отмечать отсутствие</option></select></label>
       <label>Файл Excel<input ref="fileInput" type="file" accept=".xlsx" @change="chooseFile" required></label>
       <button :disabled="busy||!selected||!scope">Загрузить</button>
     </form>

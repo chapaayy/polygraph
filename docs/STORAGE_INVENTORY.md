@@ -92,3 +92,5 @@ One original object in existing uploads category, max 20MiB/128MiB pool/1h TTL, 
 
 ### Stage 4 initial data query
 0007_production adds PG read functions/indexes and bounded user_preferences (<=16KiB per account). No copies of raw workbook or projection values on disk; source column filter/sort reads actual immutable observations. Table pages max50 products, at most 3 sample observations/product and 256 character display cells, explicit count/sample; full detail max10 raw observations/page; history max50 entries per stream. Read-only repeatable-read and statement timeout. Bulk plan <=100 stable IDs, one admitted transaction/revision all-or-nothing, history only when changed; preferences <=8KiB canonical, optimistic revision. PG/WAL/index writes existing budget. Tests pending.
+
+- Production query test covers actual PG pagination, source-field filter/sort, repeated quantity not summed, full observation details, optimistic bulk rollback/preservation, per-actor preference revision. No new file paths. Browser source selector explicitly labeled; failure diagnostics record status/path only, no values/passwords.

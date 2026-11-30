@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { chromium } from '../../frontend/node_modules/playwright/index.mjs'
 const browser=await chromium.launch({headless:true})
 const page=await browser.newPage({ignoreHTTPSErrors:true,viewport:{width:1280,height:800}})
+page.on('response',r=>{if(r.url().includes('/api/')&&r.status()>=400)console.log('API_STATUS',r.request().method(),new URL(r.url()).pathname,r.status())})
 const fixture=process.env.POLYGRAPH_TEST_XLSX
 try {
   await page.goto('https://localhost')
@@ -9,10 +10,16 @@ try {
   await page.getByRole('button',{name:'Войти',exact:true}).click()
   await page.getByRole('heading',{name:'Импорт выгрузки 1С'}).waitFor()
   await page.getByLabel('Название',{exact:true}).fill('UI test source')
+  const sourceResponse=page.waitForResponse(r=>r.url().endsWith('/api/imports/sources')&&r.request().method()==='POST')
   await page.getByRole('button',{name:'Создать',exact:true}).click()
-  await page.getByLabel('Источник',{exact:true}).locator('option').nth(1).waitFor({state:'attached'})
+  const created=await sourceResponse
+  assert.equal(created.status(),201,'create source HTTP status: '+created.status())
+  const source=await created.json()
+  await page.locator('#import-source option').filter({hasText:'UI test source'}).waitFor({state:'attached'})
+  await page.locator('#import-source').selectOption(source.scope_id)
+  console.log('IMPORT_SOURCE_CREATED_OK')
   await page.getByLabel('Дата и время выгрузки (Самара)').fill('2026-11-30T12:00')
-  await page.getByLabel('Охват',{exact:true}).selectOption('complete')
+  await page.locator('#import-coverage').selectOption('complete')
   async function upload(){
     await page.getByLabel('Файл Excel').setInputFiles(fixture)
     await page.getByRole('button',{name:'Загрузить',exact:true}).click()
