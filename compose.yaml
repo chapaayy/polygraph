@@ -57,7 +57,7 @@ x-app: &app
       bind: {create_host_path: false}
 services:
   postgres:
-    image: postgres:16.9-bookworm
+    image: postgres:16.9-bookworm@sha256:253815cf7579ffa05e1673d92e78d37273e61be0e4414e9a1449337d7925be94
     restart: "on-failure:5"
     read_only: true
     mem_limit: 512m

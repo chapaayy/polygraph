@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 10
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16.9-bookworm@sha256:253815cf7579ffa05e1673d92e78d37273e61be0e4414e9a1449337d7925be94
         env:
           POSTGRES_USER: polygraph
           POSTGRES_PASSWORD: integration-only
@@ -38,7 +38,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install --no-cache-dir 'psycopg[binary]==3.2.9'
+      - run: python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r backend/requirements.txt
       - name: Mount real bounded ext4 filesystem
         run: |
           truncate -s 96M "$RUNNER_TEMP/polygraph.ext4"

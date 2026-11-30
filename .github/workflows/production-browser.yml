@@ -42,7 +42,7 @@ jobs:
       - name: Prepare real Chromium and WebKit
         working-directory: frontend
         run: |
-          npm install --no-save --no-audit --no-fund playwright@1.52.0
+          npm ci --no-audit --no-fund
           npx playwright install --with-deps chromium webkit
       - name: Production desktop/mobile, planning, history, RBAC and concurrent users
         run: |

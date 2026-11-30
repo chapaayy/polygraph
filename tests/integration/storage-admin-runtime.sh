@@ -5,7 +5,7 @@ dc(){ sudo docker compose --env-file "$BASE/config/deployment.env" --env-file "$
 sudo systemctl is-active --quiet polygraph-storage-watch.service
 sudo systemctl is-enabled --quiet polygraph-storage-watch.service
 dc stop worker
-foreign="$(sudo docker create --label com.docker.compose.project=stage7-foreign --tmpfs /var/lib/postgresql/data postgres:16.9-bookworm)"
+foreign="$(sudo docker create --label com.docker.compose.project=stage7-foreign --tmpfs /var/lib/postgresql/data "$(sudo docker inspect -f '{{.Config.Image}}' "$(dc ps -q postgres)")")"
 trap 'sudo docker rm "$foreign" >/dev/null || true' EXIT
 export TEST_STORAGE_OBJECT="$(dc exec -T api python - <<'PY'
 from backend.app.config import storage

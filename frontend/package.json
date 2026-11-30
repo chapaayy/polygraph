@@ -1,1 +1,19 @@
-{"name":"polygraph-ui","private":true,"version":"0.1.0","type":"module","scripts":{"build":"vue-tsc --noEmit && vite build"},"dependencies":{"vue":"3.5.16"},"devDependencies":{"@vitejs/plugin-vue":"5.2.4","typescript":"5.8.3","vite":"6.3.5","vue-tsc":"2.2.10"}}
+{
+  "name": "polygraph-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build"
+  },
+  "dependencies": {
+    "vue": "3.5.16"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "5.2.4",
+    "typescript": "5.8.3",
+    "vite": "6.3.5",
+    "vue-tsc": "2.2.10",
+    "playwright": "1.52.0"
+  }
+}
