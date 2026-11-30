@@ -1,0 +1,37 @@
+name: Runtime integration
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'infrastructure/**'
+      - 'scripts/install.sh'
+      - 'compose.yaml'
+      - 'tests/integration/runtime-smoke.sh'
+      - '.github/workflows/runtime-integration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compose-systemd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run real install, HTTPS auth, repeat install and verified restore
+        run: bash tests/integration/runtime-smoke.sh
+      - name: Diagnostic output on failure
+        if: failure()
+        run: |
+          sudo systemctl status polygraph.service --no-pager || true
+          sudo journalctl -u polygraph.service -n 100 --no-pager || true
+          if sudo test -f /opt/print/config/deployment.env; then
+            sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml ps -a || true
+            sudo docker compose --env-file /opt/print/config/deployment.env -f /opt/print/current/compose.yaml logs --tail 50 postgres migrate api worker caddy || true
+          fi
+      - name: Stop only test deployment
+        if: always()
+        run: sudo systemctl stop polygraph.service || true

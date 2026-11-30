@@ -12,6 +12,7 @@ from infrastructure.host.settings import canonical, domain, read_config
 def durable_write(path, data, mode):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,mode)
     try:
+        os.fchmod(fd,mode)
         with os.fdopen(fd,"w") as stream:
             stream.write(data+"\n")
             stream.flush()
@@ -71,6 +72,9 @@ def main():
             os.chown(p,10001,10001);os.chmod(p,0o700)
         else:
             os.chmod(p,0o700)
+    # Traversable parents for explicitly mounted managed directories; private children.
+    for parent in ("app","temporary"):
+        os.chmod(root/parent,0o755)
     # PostgreSQL parent and Caddy parent must not expose contents to app UID.
     os.chmod(root/"infrastructure",0o700)
     os.chmod(root/"backups",0o700)
