@@ -513,3 +513,71 @@ class RealSync(unittest.TestCase):
         saved=preferences(self.manager,"test-"+str(self.scope),settings,0)
         self.assertEqual(saved,preferences(self.manager,"test-"+str(self.scope)))
         with self.assertRaises(RevisionConflict):preferences(self.manager,"test-"+str(self.scope),settings,0)
+
+
+    def test_export_three_units_union_token_and_presets(self):
+        import io
+        from backend.app.data.export import ExportStore,original,ExportLimit
+        from backend.app.data.xlsx_export import render
+        from backend.app.data.export_presets import save_preset,list_presets,delete_preset
+        from backend.app.data.production import ProductionStore
+        self.first()
+        store=ExportStore(self.manager)
+        config=original()
+        config["categories"]=["new","unknown","present"]
+        all_obs=store.collect(self.scope,config)
+        self.assertEqual(all_obs["total"],33)
+        self.assertEqual(len(set(x["id"] for x in all_obs["rows"])),33)
+        book=load_workbook(io.BytesIO(render(all_obs)))
+        try:
+            self.assertEqual(book.active.max_row,34)
+            self.assertEqual(book.active.max_column,18)
+            self.assertEqual(book.active["B2"].data_type,"s")
+            values=list(book.active.values)
+            self.assertEqual(sum(r[1]=="000900032" for r in values[1:]),2)
+            self.assertEqual(len({r[13] for r in values[1:] if r[1]=="000900032"}),2)
+            self.assertTrue(all(r[6]==131 for r in values[1:] if r[1]=="000900032"))
+            self.assertEqual(book.active.freeze_panes,"A2")
+        finally:book.close()
+        config["unit"]="product"
+        config["current_view"]=True
+        config["filters"]={"presence":"present","sort":"number","direction":"asc"}
+        report=store.collect(self.scope,config)
+        view=ProductionStore(self.manager).query(self.scope,sort="number",limit=50)
+        self.assertEqual(report["product_ids"],[str(r["product_id"]) for r in view["rows"]])
+        self.assertEqual(report["total"],32)
+        last=next(r for r in report["rows"] if r["cells"]["number"]["value"]=="000900032")
+        self.assertEqual(last["cells"]["quantity"]["value"],"131")
+        self.assertIn(" | ",last["cells"]["operation"]["value"])
+        self.assertEqual(store.preview(self.scope,config)["token"],report["token"])
+        config["unit"]="order"
+        self.assertEqual(store.collect(self.scope,config)["total"],21)
+        config["unit"]="product";config["selected"]=[last["id"]]
+        self.assertEqual(store.collect(self.scope,config)["total"],1)
+        config["selected"]=None
+        config["categories"]=["incomplete","completed"]
+        self.assertEqual(store.collect(self.scope,config)["total"],0)
+        config["categories"]=["new"]
+        before=store.collect(self.scope,config)
+        p=self.current_product("000900001")
+        LocalStore(self.manager).set_state(p["product_id"],expected_revision=1,actor="employee",plan_kind="note",plan_note="=1+1")
+        after=store.collect(self.scope,config)
+        self.assertNotEqual(before["token"],after["token"])
+        wb=load_workbook(io.BytesIO(render(after)))
+        try:
+            self.assertEqual(wb.active["A2"].value,"=1+1")
+            self.assertEqual(wb.active["A2"].data_type,"s")
+        finally:wb.close()
+        config["columns"]=[{"key":"number","label":"Номер заказа","width":31,"format":"text"},{"key":"plan","label":"Сдача","width":15,"format":"auto"}]
+        config["sorts"]=[{"key":"number","direction":"desc"}]
+        config["groups"]=["manager"]
+        saved=save_preset(self.manager,self.scope,"employee",False,name="Личный",shared=False,config=config)
+        self.assertTrue(any(x["id"]==saved["id"] for x in list_presets(self.manager,self.scope,"employee")))
+        self.assertFalse(any(x["id"]==saved["id"] for x in list_presets(self.manager,self.scope,"other")))
+        with self.assertRaises(PermissionError):save_preset(self.manager,self.scope,"other",False,name="Общий",shared=True,config=config)
+        shared=save_preset(self.manager,self.scope,"admin",True,name="Общий",shared=True,config=config)
+        self.assertTrue(any(x["id"]==shared["id"] for x in list_presets(self.manager,self.scope,"other")))
+        with self.assertRaises(PermissionError):delete_preset(self.manager,self.scope,"other",False,shared["id"],1)
+        delete_preset(self.manager,self.scope,"employee",False,saved["id"],1)
+        self.assertFalse(any(x["id"]==saved["id"] for x in list_presets(self.manager,self.scope,"employee")))
+        self.assertEqual(self.query("SELECT count(*) n FROM storage_objects")[0]["n"],0)

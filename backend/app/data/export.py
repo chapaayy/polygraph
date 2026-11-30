@@ -8,6 +8,7 @@ from decimal import Decimal
 from functools import cmp_to_key
 from hashlib import sha256
 from threading import Lock
+from time import monotonic
 from .production import ProductionStore,COLUMNS,SOURCE_FIELDS,DATE_FIELDS,NUMERIC,GROUPS
 from .codec import canonical,text
 from .snapshots import uuid
@@ -103,7 +104,7 @@ def aggregate(cells):
     values=[];seen=set()
     for cell in cells:
         if cell["kind"] in ("missing","blank"):continue
-        k=canonical(cell)
+        k=canonical({k:v for k,v in cell.items() if k not in ('number_format','excel_serial')})
         if k not in seen:seen.add(k);values.append(cell)
     if not values:return typed(None)
     if len(values)==1:return values[0]
@@ -177,6 +178,9 @@ class ExportStore:
 
     def collect(self,scope,config):
         scope=uuid(scope)
+        expires=monotonic()+25
+        def checkpoint():
+            if monotonic()>expires:raise ExportLimit('export_query_deadline')
         # Read-only query may consume PG temp space under existing configured
         # temp_file_limit and infrastructure headroom; guard rejects unsafe FS.
         with self.manager.paths.open() as root,self.manager.transaction() as conn:
@@ -191,10 +195,12 @@ class ExportStore:
             if first["total"]>MAX_PRODUCTS:raise ExportLimit("too_many_products_narrow_filters")
             products=list(first["rows"])
             for offset in range(50,first["total"],50):
+                checkpoint()
                 products.extend(self.production.query(scope,limit=50,offset=offset,**kwargs)["rows"])
             rows=[];size=0;observations=0
             keys={c["key"] for c in cfg["columns"]}|{s["key"] for s in cfg["sorts"]}|set(cfg["groups"])
             for p in products:
+                checkpoint()
                 pid=p["product_id"]
                 comment=None
                 if "comment" in keys:
@@ -203,6 +209,7 @@ class ExportStore:
                 local=local_cells(p,comment)
                 obs=[];offset=0
                 while True:
+                    checkpoint()
                     page=self.production.observations(scope,pid,p["last_projection_id"],offset,5,connection=conn)
                     if observations+page["total"]>MAX_ROWS:raise ExportLimit("too_many_observations")
                     for o in page["observations"]:
@@ -224,6 +231,7 @@ class ExportStore:
                 for row in rows:by.setdefault(row["order"],[]).append(row)
                 rows=[{"id":key,"cells":{k:aggregate([r["cells"].get(k,typed(None)) for r in members]) for k in keys}}
                       for key,members in by.items()]
+            checkpoint()
             rows=ordered(rows,cfg)
             if len(rows)*len(cfg["columns"])>MAX_CELLS or sum(len(canonical(r["cells"])) for r in rows)>MAX_BYTES:
                 raise ExportLimit("export_payload_limit")

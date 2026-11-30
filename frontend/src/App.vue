@@ -51,7 +51,7 @@ onMounted(check)
       <button :disabled="busy" type="submit">Войти</button>
     </form>
     <template v-else-if="session">
-      <ProductionPanel v-if="tab==='production'" :can-plan="permits('plan')"/>
+      <ProductionPanel v-if="tab==='production'" :can-plan="permits('plan')" :can-export="permits('export')" :is-admin="permits('admin')"/>
       <ImportPanel v-else-if="tab==='import'&&permits('import')" :actor="session.actor" :can-manage-sources="permits('admin')"/>
       <AccountsPanel v-else-if="tab==='accounts'&&permits('admin')"/>
       <section v-else-if="tab==='system'&&permits('admin')"><h1>Состояние системы</h1><p role="status">{{state}}</p><button @click="refresh">Обновить показатели</button>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {ref,computed,onMounted} from 'vue'
-const props=defineProps<{canPlan:boolean}>()
+import ExportPanel from './ExportPanel.vue'
+const props=defineProps<{canPlan:boolean,canExport:boolean,isAdmin:boolean}>()
 type Column={key:string,label:string,width:number,visible:boolean}
 type Scope={scope_id:string,name:string,scope_key:string,revision:number|null,source_at:string|null}
 type Row={product_id:string,last_projection_id:string,number:string,order_key:string,presence:string,plan_kind:string,plan_date:string|null,plan_note:string|null,priority:number|null,first_seen:string,last_seen:string,local_revision:number,observed_source_at:string,observed_coverage:string,fields:Record<string,string[]>,operation_count:number,sample_count:number,group_key:string|null}
@@ -14,6 +15,10 @@ type History={events:EventItem[],local:{revision:number,actor:string,state:Recor
 const scope=ref(''),scopes=ref<Scope[]>([]), rows=ref<Row[]>([]), columns=ref<Column[]>([]), total=ref(0),offset=ref(0),limit=ref(30)
 const search=ref(''),presence=ref('present'),plan=ref('all'),deadline=ref('all'),manager=ref(''),client=ref(''),operation=ref(''),status=ref('')
 const sort=ref('plan'),direction=ref('asc'),group=ref('none'),revision=ref(0),saved=ref<Preferences['settings']>(null)
+const exportOpen=ref(false)
+const exportMode=ref<'view'|'selected'|'custom'>('view')
+const exportFilters=computed(()=>({search:search.value,presence:presence.value,plan:plan.value,deadline:deadline.value,manager:manager.value,client:client.value,operation:operation.value,status:status.value,sort:sort.value,direction:direction.value,group:group.value}))
+function openExport(mode:'view'|'selected'|'custom'){exportMode.value=mode;exportOpen.value=true}
 const initializing=ref(true)
 const current=ref<Result['current']>(null),loading=ref(false),error=ref(''),notice=ref(''),settingsOpen=ref(false)
 const selected=ref<Record<string,number>>({}),editing=ref<{product_id:string,revision:number}[]>([]),editKind=ref('date'),editDate=ref(''),editNote=ref(''),planDialog=ref<HTMLDialogElement|null>(null)
@@ -129,6 +134,7 @@ onMounted(init)
       <label>Срок 1С<select v-model="deadline" aria-label="Фильтр срока 1С" @change="load(true)"><option v-for="d in dateOptions" :key="d[0]" :value="d[0]">{{d[1]}}</option></select></label>
       <label>Группировка<select v-model="group" aria-label="Группировка" @change="load(true)"><option v-for="g in groupOptions" :key="g[0]" :value="g[0]">{{g[1]}}</option></select></label>
       <button type="button" @click="settingsOpen=!settingsOpen">Колонки и вид</button>
+      <button v-if="props.canExport" type="button" :disabled="!scope||initializing" @click="openExport('view')">Экспорт Excel</button>
       <button type="button" @click="load()">Обновить</button>
       <details class="filters"><summary>Дополнительные фильтры</summary><div class="filter-grid"><input v-model="manager" aria-label="Менеджер" placeholder="Менеджер" maxlength="200"><input v-model="client" aria-label="Контрагент" placeholder="Контрагент" maxlength="200"><input v-model="operation" aria-label="Операция" placeholder="Операция" maxlength="200"><input v-model="status" aria-label="Статус операции" placeholder="Статус операции" maxlength="200"><button type="submit">Применить фильтры</button></div></details>
     </form>
@@ -137,7 +143,7 @@ onMounted(init)
       <div class="column-list"><div v-for="(c,i) in columns" :key="c.key" class="column-setting"><label><input type="checkbox" v-model="c.visible"> {{c.label}}</label><input type="number" v-model.number="c.width" min="70" max="600" :aria-label="'Ширина '+c.label"><button :disabled="i===0" @click="move(i,-1)" :aria-label="'Выше '+c.label">↑</button><button :disabled="i===columns.length-1" @click="move(i,1)" :aria-label="'Ниже '+c.label">↓</button></div></div>
       <button class="primary" :disabled="!visible.length" @click="saveSettings">Сохранить настройки</button><small class="muted">Ширину также можно менять перетаскиванием края заголовка.</small>
     </section>
-    <div class="selection-bar" v-if="props.canPlan&&selectionCount"><span>Выбрано: {{selectionCount}}</span><button class="primary" @click="openPlan()">Назначить план</button><button @click="selected={}">Снять выбор</button></div>
+    <div class="selection-bar" v-if="props.canPlan&&selectionCount"><span>Выбрано: {{selectionCount}}</span><button class="primary" @click="openPlan()">Назначить план</button><button v-if="props.canExport" @click="openExport('selected')">Выгрузить выбранные</button><button @click="selected={}">Снять выбор</button></div>
     <p v-if="loading" role="status" class="muted">Загрузка таблицы…</p>
     <p v-if="!scopes.length&&!loading">Источников пока нет. Добавьте источник и импортируйте Excel.</p>
     <p v-else-if="!rows.length&&!loading">Нет позиций по выбранным условиям.</p>
@@ -147,6 +153,7 @@ onMounted(init)
     </table></div>
     <div class="mobile-list" v-if="rows.length"><template v-for="(r,i) in rows" :key="r.product_id"><div v-if="group!=='none'&&(i===0||rows[i-1].group_key!==r.group_key)" class="mobile-group">{{groupLabel(r)}}</div><article :class="{absent:r.presence==='absent'}"><div class="mobile-top"><input v-if="props.canPlan" type="checkbox" :checked="Object.hasOwn(selected,r.product_id)" @change="toggle(r)" :aria-label="'Выбрать '+r.number"><button class="link" @click="openDetail(r)">{{r.number}}</button><span class="muted">{{cellValue(r,'presence')}}</span><button class="small" @click="openDetail(r)">Открыть</button></div><div class="mobile-dates"><div><small>Ручной план</small><button v-if="props.canPlan" class="link" @click="openPlan(r)">{{cellValue(r,'plan')}}</button><span v-else>{{cellValue(r,'plan')}}</span></div><div><small>Срок 1С</small>{{cellValue(r,'deadline')}}</div></div><div>{{cellValue(r,'client')}} · {{cellValue(r,'template')}}</div><div class="muted">{{cellValue(r,'operation')}} · {{r.operation_count}} наблюд.</div><details><summary>Колонки</summary><dl><template v-for="c in visible.filter(x=>!['number','plan','deadline'].includes(x.key))" :key="c.key"><dt>{{c.label}}</dt><dd>{{cellValue(r,c.key)}}</dd></template></dl></details></article></template></div>
     <div class="pagination"><span>{{total?offset+1:0}}–{{Math.min(offset+limit,total)}} из {{total}}</span><button :disabled="offset===0||loading" @click="page(-limit)">Назад</button><button :disabled="offset+limit>=total||loading" @click="page(limit)">Далее</button><label>На странице<select v-model.number="limit" @change="load(true)" aria-label="Строк на странице"><option :value="20">20</option><option :value="30">30</option><option :value="50">50</option></select></label></div>
+    <ExportPanel v-if="exportOpen" :scope="scope" :is-admin="props.isAdmin" :mode="exportMode" :view-filters="exportFilters" :view-columns="visible" :selected="Object.keys(selected)" @close="exportOpen=false"/>
     <dialog ref="planDialog"><form class="dialog-form" @submit.prevent="submitPlan"><h2>Ручной план · {{editing.length}} поз.</h2><label>Тип<select v-model="editKind" aria-label="Тип ручного плана"><option value="date">Дата</option><option value="note">Пометка</option><option value="cleared">Очистить</option></select></label><label v-if="editKind==='date'">Дата сдачи<input type="date" v-model="editDate" required></label><label v-if="editKind==='note'">Пометка<input v-model="editNote" maxlength="2000" required></label><p class="muted">Срок 1С не изменится.</p><div class="dialog-actions"><button type="button" @click="planDialog?.close()">Отмена</button><button class="primary" :disabled="saving">Сохранить план</button></div></form></dialog>
     <dialog ref="detailDialog" class="detail-dialog"><div v-if="detailRow"><div class="detail-heading"><h2>{{detailRow.number}} · {{detailRow.order_key}}</h2><button @click="detailDialog?.close()">Закрыть</button></div><div class="muted">Наблюдения из {{new Date(detailRow.observed_source_at).toLocaleString('ru-RU',{timeZone:'Europe/Samara'})}} · {{detailRow.observed_coverage}}. Отсутствие не означает выполнение.</div><div class="dialog-actions"><button @click="obsOffset=0;loadObs()">Текущие операции</button><button @click="histOffset=0;loadHistory()">История</button></div><p v-if="detailError" class="err" role="alert">{{detailError}}</p><p v-if="detailLoading">Загрузка…</p>
       <template v-if="detailTab==='observations'&&obs"><p>Наблюдений: {{obs.total}} · Проекция {{obs.projection.slice(0,8)}}</p><details v-for="o in obs.observations" :key="o.sheet+o.row" open><summary>{{o.sheet}} · строка {{o.row}}</summary><dl class="raw-fields"><template v-for="field in o.fields" :key="field.index"><dt>{{field.label}}</dt><dd>{{rawValue(field.cell)}}</dd></template></dl></details><div class="dialog-actions"><button :disabled="obsOffset===0" @click="loadObs(obs.projection,-5)">Назад</button><button :disabled="obsOffset+5>=obs.total" @click="loadObs(obs.projection,5)">Далее</button></div></template>
