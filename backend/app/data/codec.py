@@ -79,6 +79,7 @@ def layout(value):
     if type(sheets) is not list or not 1<=len(sheets)<=MAX_SHEETS:
         raise ValueError("sheet count")
     names=set()
+    cumulative=0
     for sheet in sheets:
         if type(sheet) is not dict or set(sheet)!={"name","header_row","columns"}:
             raise ValueError("invalid sheet")
@@ -96,6 +97,8 @@ def layout(value):
                 raise ValueError("column order")
             last=c["index"]
             cell(c["header"])
+            cumulative+=len(canonical(c))
+            if cumulative>MAX_LAYOUT: raise ValueError("layout byte limit")
     result=canonical(value)
     if len(result)>MAX_LAYOUT: raise ValueError("layout byte limit")
     return result
@@ -125,7 +128,12 @@ def prepare(schema,rows):
             raise ValueError("row layout mismatch")
         if len(result)>=MAX_ROWS or count+len(values)>MAX_CELLS:
             raise ValueError("row/cell limit")
-        for v in values: cell(v)
+        row_bytes=0
+        for v in values:
+            cell(v)
+            row_bytes+=len(canonical(v))
+            if row_bytes>MAX_ROW_BYTES or total+row_bytes>MAX_PAYLOAD:
+                raise ValueError("logical byte limit")
         encoded=canonical(values)
         total+=len(encoded)
         if len(encoded)>MAX_ROW_BYTES or total>MAX_PAYLOAD:

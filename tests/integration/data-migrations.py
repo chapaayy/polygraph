@@ -21,7 +21,7 @@ with psycopg.connect(admin,autocommit=True) as c:
 reset()
 migrate("head")
 with psycopg.connect(dsn) as c:
-    assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0]=="0002_data"
+    assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0]=="0003_data_integrity"
     assert c.execute("SELECT count(*) FROM source_snapshots").fetchone()[0]==0
 print("DATA_EMPTY_MIGRATION_OK")
 reset()
@@ -32,7 +32,7 @@ with psycopg.connect(dsn) as c:
         VALUES(%s,'uploads',%s,1,4096,4096,1,'reserved',%s,now()+interval '1 hour')""",(oid,uuid4(),uuid4()))
 migrate("head")
 with psycopg.connect(dsn) as c:
-    assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0]=="0002_data"
+    assert c.execute("SELECT version_num FROM alembic_version").fetchone()[0]=="0003_data_integrity"
     assert c.execute("SELECT max_logical FROM storage_objects WHERE id=%s",(oid,)).fetchone()[0]==4096
     c.execute("DELETE FROM storage_objects WHERE id=%s",(oid,))
     assert c.execute("SELECT count(*) FROM source_snapshots").fetchone()[0]==0

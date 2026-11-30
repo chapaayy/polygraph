@@ -26,6 +26,16 @@ class SnapshotStore:
             conn.execute("INSERT INTO source_scopes(id,source_id,scope_key) VALUES(%s,%s,%s)",(scope,source,scope_key))
         return source,scope
 
+    def create_scope(self,source,scope_key):
+        source=uuid(source)
+        text(scope_key,200,empty=False)
+        with admitted(self.manager,1024,1) as (conn,check):
+            found=conn.execute("SELECT id FROM source_scopes WHERE source_id=%s AND scope_key=%s",(source,scope_key)).fetchone()
+            if found: return found["id"]
+            scope=uuid4()
+            conn.execute("INSERT INTO source_scopes(id,source_id,scope_key) VALUES(%s,%s,%s)",(scope,source,scope_key))
+        return scope
+
     def accept(self,*,source,scope,attempt,filename,file_digest,actor,coverage,parser_version,mapping_version,
                schema,rows,source_version=None,source_at=None):
         source,scope,attempt=map(uuid,(source,scope,attempt))

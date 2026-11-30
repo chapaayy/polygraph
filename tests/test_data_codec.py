@@ -24,3 +24,12 @@ class CodecTests(unittest.TestCase):
         with self.assertRaises(ValueError): prepare(schema(),[(1,2,[{"kind":"blank"}])])
         with self.assertRaises(ValueError): prepare(schema(),[(1,3,[{"kind":"blank"}]*2),(1,2,[{"kind":"blank"}]*2)])
         with self.assertRaises(ValueError): cell({"kind":"text","value":"a"*65537})
+
+    def test_bounds_checked_before_large_canonicalization(self):
+        oversized=schema()
+        oversized["sheets"][0]["columns"]=[{"index":i+1,"header":{"kind":"text","value":"x"*65536}} for i in range(5)]
+        with self.assertRaisesRegex(ValueError,"layout byte limit"): prepare(oversized,[])
+        bounded=schema()
+        bounded["sheets"][0]["columns"]=[{"index":i+1,"header":{"kind":"blank"}} for i in range(5)]
+        with self.assertRaisesRegex(ValueError,"logical byte limit"):
+            prepare(bounded,[(1,2,[{"kind":"text","value":"x"*65536}]*5)])

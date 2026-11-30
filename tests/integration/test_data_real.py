@@ -177,3 +177,67 @@ class RealData(unittest.TestCase):
                                             reserve_bytes=v.f_bavail*v.f_frsize,reserve_inodes=10))
         with self.assertRaises(InsufficientStorage): denied.create_source("denied","default")
         self.assertEqual(self.store.reconstruct(a)[0]["row_count"],160)
+
+    def test_multi_sheet_all_types_and_scope(self):
+        def columns(n):
+            return [{"index":i+1,"header":{"kind":"text","value":f"future{i}"}} for i in range(n)]
+        values=[{"kind":"missing"},{"kind":"blank"},{"kind":"text","value":""},
+                {"kind":"text","value":"000001 "},{"kind":"number","value":"10.119999999999999"},
+                {"kind":"boolean","value":False},{"kind":"error","value":"#N/A"},
+                {"kind":"date","value":"2026-12-14","excel_serial":"46370","number_format":"dd.mm.yyyy"},
+                {"kind":"datetime","value":"2026-12-14T09:30:00","excel_serial":"46370.3958333333"},
+                {"kind":"time","value":"00:00:00","excel_serial":"0"},
+                {"kind":"duration","value":"1.5","number_format":"[h]:mm"},
+                {"kind":"formula","expression":"=SUM(A1:A2)","cached":None},
+                {"kind":"text","value":"дек"}]
+        self.schema={"format":"xlsx-values-v1","date_system":"1900","sheets":[
+            {"name":"First","header_row":2,"columns":columns(len(values))},
+            {"name":"Second","header_row":1,"columns":columns(2)}]}
+        rows=[(1,1,[{"kind":"missing"}]*len(values)),(1,3,values),
+              (1,5,[{"kind":"blank"}]*len(values)),(2,7,[{"kind":"text","value":"000002"},{"kind":"number","value":"+0.00"}])]
+        a=self.accept(rows)
+        other=self.store.create_scope(self.source,"other")
+        self.assertEqual(other,self.store.create_scope(self.source,"other"))
+        b=self.accept(rows,scope=other)
+        h,ar=self.store.reconstruct(a);h2,br=self.store.reconstruct(b)
+        self.assertNotEqual(h["scope_id"],h2["scope_id"])
+        self.assertEqual(h["composition_id"],h2["composition_id"])
+        self.assertEqual([(x["sheet_no"],x["row_no"],x["cells"]) for x in ar],rows)
+        self.assertEqual(ar,br)
+        foreign_source,foreign_scope=self.store.create_source("different","default")
+        with self.assertRaises(ValueError): self.accept(rows,scope=foreign_scope)
+        # No binary/large-object column anywhere in the business schema.
+        self.assertEqual(self.query("""SELECT column_name FROM information_schema.columns
+            WHERE table_schema='public' AND data_type='bytea'"""),[])
+        # pg_largeobject_metadata is readable in this dedicated test DB via admin connection.
+        with psycopg.connect(os.environ["POLYGRAPH_DATA_ADMIN_DSN"].rsplit("/",1)[0]+"/polygraph") as admin:
+            self.assertEqual(admin.execute("SELECT count(*) FROM pg_largeobject_metadata").fetchone()[0],0)
+        # A caller cannot publish a fabricated already sealed empty composition.
+        with self.assertRaises(psycopg.errors.ObjectNotInPrerequisiteState):
+            self.query("""INSERT INTO snapshot_compositions(id,schema_id,order_digest,content_digest,row_count,sealed)
+                       VALUES(%s,%s,%s,%s,100,true)""",(uuid4(),h["schema_id"],"a"*64,"a"*64))
+
+    def test_explicit_operation_identity_and_local_audit(self):
+        a=self.accept()
+        maps=[{"sheet_no":s,"row_no":r,"order_key":v[17]["value"],"product_key":v[1]["value"],
+               "operation_label":"same label","operation_key":f"external-{r}"} for s,r,v in self.rows[-2:]]
+        p=ProjectionStore(self.manager).build(a,rule=RULE,mappings=maps)
+        q=self.query("SELECT product_id,operation_id FROM operation_observations WHERE projection_id=%s ORDER BY row_no",(p,))
+        self.assertEqual(q[0]["product_id"],q[1]["product_id"])
+        self.assertNotEqual(q[0]["operation_id"],q[1]["operation_id"])
+        pid=q[0]["product_id"]
+        local=LocalStore(self.manager)
+        local.set_state(pid,expected_revision=0,actor="employee",plan_kind="note",plan_note="дек")
+        # A direct SQL update without its matching audit must fail at COMMIT.
+        with self.assertRaises(psycopg.errors.ObjectNotInPrerequisiteState):
+            with psycopg.connect(DSN) as conn:
+                conn.execute("UPDATE product_local_state SET revision=revision+1,plan_note='lost' WHERE product_id=%s",(pid,))
+        with self.assertRaises(psycopg.errors.ObjectNotInPrerequisiteState):
+            with psycopg.connect(DSN) as conn:
+                conn.execute("DELETE FROM product_local_state WHERE product_id=%s",(pid,))
+        self.assertEqual(self.query("SELECT revision,plan_note FROM product_local_state WHERE product_id=%s",(pid,))[0],
+                         {"revision":1,"plan_note":"дек"})
+        # Bad mapping transaction must leave no partial projection.
+        with self.assertRaises(ValueError):
+            ProjectionStore(self.manager).build(a,rule=RULE,mappings=maps+[dict(maps[0],row_no=999)])
+        self.assertEqual(self.query("SELECT count(*) n FROM projection_versions WHERE snapshot_id=%s",(a,))[0]["n"],1)
