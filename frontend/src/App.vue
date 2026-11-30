@@ -3,6 +3,7 @@ import {ref,onMounted,computed} from 'vue'
 import ImportPanel from './ImportPanel.vue'
 import ProductionPanel from './ProductionPanel.vue'
 import AccountsPanel from './AccountsPanel.vue'
+import RulesPanel from './RulesPanel.vue'
 type Session={authenticated:boolean,actor:string,display_name:string,role:string,permissions:string[]}
 const username=ref(''),password=ref(''), session=ref<Session|null>(null),loading=ref(true),error=ref(''),busy=ref(false)
 const tab=ref('production'),state=ref(''),storage=ref<Record<string,unknown>|null>(null)
@@ -41,6 +42,7 @@ onMounted(check)
     <button @click="switchTab('production')" :aria-pressed="tab==='production'">Производство</button>
     <button v-if="permits('import')" @click="switchTab('import')" :aria-pressed="tab==='import'">Импорт</button>
     <button v-if="permits('admin')" @click="switchTab('accounts')" :aria-pressed="tab==='accounts'">Сотрудники</button>
+    <button v-if="permits('admin')" @click="switchTab('rules')" :aria-pressed="tab==='rules'">Правила обработки</button>
     <button v-if="permits('admin')" @click="switchTab('system')" :aria-pressed="tab==='system'">Система</button>
   </nav><div v-if="session" class="user"><span>{{session.display_name}}</span><button @click="logout">Выйти</button></div></header>
   <main>
@@ -54,6 +56,7 @@ onMounted(check)
       <ProductionPanel v-if="tab==='production'" :can-plan="permits('plan')" :can-export="permits('export')" :is-admin="permits('admin')"/>
       <ImportPanel v-else-if="tab==='import'&&permits('import')" :actor="session.actor" :can-manage-sources="permits('admin')"/>
       <AccountsPanel v-else-if="tab==='accounts'&&permits('admin')"/>
+      <RulesPanel v-else-if="tab==='rules'&&permits('admin')"/>
       <section v-else-if="tab==='system'&&permits('admin')"><h1>Состояние системы</h1><p role="status">{{state}}</p><button @click="refresh">Обновить показатели</button>
         <p v-if="!storage">Показатели пока недоступны.</p><details v-else><summary>Диагностика хранилища</summary><pre>{{storage}}</pre></details>
       </section>

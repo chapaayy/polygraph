@@ -603,6 +603,9 @@ class RealSync(unittest.TestCase):
         self.assertEqual(self.query("SELECT count(*) n FROM projection_versions")[0]["n"],before)
         self.assertEqual(self.query("SELECT plan_note FROM product_local_state WHERE product_id=%s",(p["product_id"],))[0]["plan_note"],"keep")
         self.assertEqual(self.query("SELECT body FROM product_comments WHERE product_id=%s",(p["product_id"],))[0]["body"],"keep comment")
+        LocalStore(self.manager).set_state(p["product_id"],expected_revision=2,actor="employee",plan_kind="cleared")
+        self.assertNotEqual(replay.preview(self.scope,ADAPTER)["token"],a["token"])
+        self.assertEqual(self.query("SELECT count(*) n FROM projection_versions")[0]["n"],before)
         with self.assertRaises(ValueError):replay.preview(self.scope,"arbitrary")
         def row(n,key):return {"sheet_no":1,"row_no":n,"order_key":"o","product_key":key}
         c,_=compare_mappings([row(1,"A"),row(2,"A"),row(3,"B")],[row(1,"C"),row(2,"D"),row(3,"C")])
