@@ -14,6 +14,7 @@ import stat
 import time
 from backend.app.storage.host import filesystem,measure_tree,GIB,_open_root
 from backend.app.storage.catalog import CATEGORIES, PG_OPERATIONAL_HEADROOM
+from backend.app.storage.audit import audit_roots,deleted_open
 from backend.app.storage.paths import Paths
 from infrastructure.host.settings import read_config
 from infrastructure.host.preflight import docker_root,validate_tree
@@ -69,6 +70,48 @@ def docker_logs():
         tree=measure_tree(parent,max_entries=512,max_depth=8)
         result.append({"status":"measured","allocated":tree.allocated,"logical":tree.logical,"consistency":tree.consistency})
     return {"containers":result,"scope":"log directories; Docker image/layer ownership not attributed"}
+
+def project_audit(c):
+    root=c["STORAGE_ROOT"];base=Path(c["CONFIG_ROOT"]).parent
+    roots=[(root,"storage"),(c["CONFIG_ROOT"],"config"),(str(base/"releases"),"releases")]
+    docker=docker_root()
+    ids=command(["docker","ps","-aq","--filter","label=com.docker.compose.project=polygraph"]).splitlines()
+    if len(ids)>32:raise RuntimeError("project container limit")
+    for cid in ids:
+        log=json.loads(command(["docker","inspect","--format","{{json .LogPath}}",cid]))
+        if log:
+            parent=str(Path(log).parent)
+            if not parent.startswith(docker.rstrip("/")+"/") or os.path.realpath(parent)!=parent:
+                raise RuntimeError("unexpected log path")
+            if not any(p==parent for p,_ in roots):roots.append((parent,"docker_logs"))
+    with Paths(root,identity=c["STORAGE_ID"],require_mount=c["REQUIRE_MOUNT"]=="1").open(blocking=False) as fd:
+        validate_tree(fd,root)
+        return audit_roots(roots)
+
+def docker_layers():
+    # Content IDs give shared-layer relationships, not exclusive disk bytes.
+    ids=command(["docker","image","ls","-aq","--no-trunc"]).splitlines()
+    ids=list(dict.fromkeys(ids))
+    containers=command(["docker","ps","-aq","--no-trunc"]).splitlines()
+    if len(ids)>256 or len(containers)>256:raise RuntimeError("docker inventory bound")
+    project=set();other=set();writable=[]
+    if containers:
+        raw=json.loads(command(["docker","inspect","--size",*containers],timeout=20))
+        for obj in raw:
+            labels=obj.get("Config",{}).get("Labels") or {}
+            if labels.get("com.docker.compose.project")=="polygraph":
+                project.add(obj["Image"]);writable.append(obj.get("SizeRw"))
+            else:other.add(obj["Image"])
+    p_layers=set();o_layers=set()
+    if ids:
+        for image in json.loads(command(["docker","image","inspect",*ids],timeout=20)):
+            layers=set(image.get("RootFS",{}).get("Layers") or [])
+            if image["Id"] in project:p_layers.update(layers)
+            if image["Id"] not in project or image["Id"] in other:o_layers.update(layers)
+    return {"project_layer_ids":len(p_layers),"shared_layer_ids":len(p_layers&o_layers),
+            "project_only_referenced_layer_ids":len(p_layers-o_layers),"other_layer_ids":len(o_layers),
+            "project_writable_logical_sizes":writable,
+            "exclusive_allocated":None,"note":"content IDs and logical sizes, not physical attribution"}
 
 def publish(snapshot):
     payload=json.dumps(snapshot,separators=(",",":"),allow_nan=False).encode()
@@ -127,6 +170,9 @@ def collect():
             "caddy":entry(lambda:asdict(measure_tree(str(Path(root)/CATEGORIES["caddy"].path)))),
             "docker_logs":entry(docker_logs),
             "docker_layers":"shared/unattributed; filesystem capacity includes actual usage",
+            "project_audit":entry(lambda:project_audit(c)),
+            "layer_inventory":entry(docker_layers),
+            "deleted_open":entry(deleted_open),
         }
         current["details_at"]=time.time()
         current["details_monotonic"]=time.monotonic()

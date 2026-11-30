@@ -256,3 +256,44 @@ class RealStorage(unittest.TestCase):
         finally:
             rx.close()
             if p.is_alive(): p.kill();p.join()
+
+
+    def test_independent_cross_category_physical_audit(self):
+        from backend.app.storage.audit import audit_roots,deleted_open
+        import tempfile
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            root=Path(folder)
+            a=root/"app"/"cache";b=root/"temporary"/"uploads"
+            a.mkdir(parents=True);b.mkdir(parents=True)
+            regular=a/"regular";regular.write_bytes(b"x"*8192)
+            os.link(regular,b/"hardlink")
+            sparse=b/"sparse"
+            with sparse.open("wb") as s:s.truncate(8*MIB)
+            (b/"symlink").symlink_to("/etc")
+            before=audit_roots([(str(root),"storage")])
+            group=before["devices"][0]["categories"]
+            self.assertEqual(group["shared_project"]["allocated"],regular.stat().st_blocks*512)
+            self.assertGreater(group["uploads"]["logical"],group["uploads"]["allocated"])
+            self.assertEqual(before["cross_category_inodes"],1)
+            self.assertEqual(before["symlinks"],1)
+            # Independent stat traversal of every inode incl. directories.
+            seen=set();total=0
+            for p in [root,*root.rglob("*")]:
+                st=p.lstat();key=(st.st_dev,st.st_ino)
+                if key not in seen:seen.add(key);total+=st.st_blocks*512
+            self.assertEqual(sum(v["allocated"] for v in group.values()),total)
+            external=Path(ROOT)/"external-link-audit"
+            os.link(regular,external)
+            try:
+                audit=audit_roots([(str(root),"storage")])
+                self.assertEqual(audit["external_hardlinks"],1)
+                self.assertEqual(audit["devices"][0]["categories"]["external_hardlinks"]["allocated"],regular.stat().st_blocks*512)
+            finally:external.unlink()
+            path=b/"open-deleted"
+            fd=os.open(path,os.O_CREAT|os.O_RDWR,0o600)
+            try:
+                os.write(fd,b"z"*4096);os.fsync(fd);s=os.fstat(fd);path.unlink()
+                result=deleted_open()
+                self.assertGreaterEqual(result["devices"][s.st_dev]["allocated"],s.st_blocks*512)
+            finally:os.close(fd)
+        print("STORAGE_PHYSICAL_HARDLINK_SPARSE_DELETED_OPEN_OK")
