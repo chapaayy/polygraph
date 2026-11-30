@@ -76,7 +76,7 @@ PY
 [[ "$temporary_id" =~ ^[0-9a-f-]{36}$ ]]
 dc exec -T postgres psql -XAt -U postgres -d polygraph -c 'SELECT count(*) FROM storage_objects' | grep -qx 1
 host -m infrastructure.host.backup --config "$CONFIG" create
-id="$(sudo find "$BASE/storage/backups/scheduled" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')"
+id="$(sudo find "$BASE/storage/backups/scheduled" -mindepth 1 -maxdepth 1 -type d -name '????????-????-????-????-????????????' -printf '%f\n')"
 host -m infrastructure.host.backup --config "$CONFIG" verify --id "$id"
 dc exec -T api python - "$temporary_id" <<'PY'
 from backend.app.config import storage

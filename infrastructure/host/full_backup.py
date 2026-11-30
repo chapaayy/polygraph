@@ -327,7 +327,9 @@ def run(config,action,uid=None,keep=3,kind="scheduled",operation_id=None):
         check([(root,PG_OPERATIONAL_HEADROOM+5*MAX_BUNDLE+3*size+128*MIB,8192)],pol)
         def guard(n):check([(root,PG_OPERATIONAL_HEADROOM+n+3*size+128*MIB,4096)],pol)
         check([(c["CONFIG_ROOT"],MIB,4)],pol)
-        key=key_file(c,create=action=="create")
+        # Never silently generate a different key while encrypted copies exist.
+        any_existing=bool(copies or inventory(folder(c,"pre_update" if kind=="scheduled" else "scheduled")))
+        key=key_file(c,create=action=="create" and not any_existing)
         identity=UUID(str(operation_id)) if operation_id else uuid4();pending=directory/".pending";pending.mkdir(mode=0o700)
         write_json(pending/"intent.json",{"format":FORMAT,"id":str(identity)})
         started=time.monotonic();target="polygraph_verify_"+identity.hex

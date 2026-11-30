@@ -38,6 +38,13 @@ args=()
 if [[ "$REQUIRE_MOUNT" == 1 ]]; then args+=(--require-mount); fi
 python3 -m infrastructure.host.provision --install "$BASE" --storage "$STORAGE" --domain "$DOMAIN" --release "$SHA" "${args[@]}"
 CONFIG="$BASE/config/deployment.env"
+RESTORE_PREPARE="${RESTORE_PREPARE:-0}"
+if [[ "$RESTORE_PREPARE" == 1 ]]; then
+    [[ -f "$BASE/config/restore-in-progress" ]] || { echo "Missing offline restore intent" >&2; exit 1; }
+    ! systemctl is-active --quiet polygraph.service || exit 1
+elif [[ -e "$BASE/config/restore-in-progress" ]]; then
+    echo "Offline restore incomplete; do not start" >&2; exit 1
+fi
 python3 -m infrastructure.host.preflight --config "$CONFIG" --mode install
 mkdir -p "$BASE/releases"
 RELEASE="$BASE/releases/$SHA"
@@ -92,6 +99,7 @@ Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=$BASE/current
 Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=/usr/bin/test ! -e $BASE/config/restore-in-progress
 ExecStartPre=/usr/bin/python3 -m infrastructure.host.preflight --config $CONFIG --mode start
 ExecStartPre=/usr/bin/test -r /run/polygraph-host/guard.json
 ExecStart=/usr/bin/docker compose --env-file $CONFIG --env-file $BASE/config/storage-policy.env up -d --no-build --wait --wait-timeout 180
@@ -107,6 +115,10 @@ if [[ -e "$UNIT" ]] && ! cmp -s "$TMPUNIT" "$UNIT"; then
 fi
 if [[ ! -e "$UNIT" ]]; then mv "$TMPUNIT" "$UNIT"; fi
 systemctl daemon-reload
+if [[ "$RESTORE_PREPARE" == 1 ]]; then
+    echo POLYGRAPH_RESTORE_PREPARED
+    exit 0
+fi
 systemctl enable --now polygraph.service
 systemctl enable --now polygraph-backup.timer
 docker compose --env-file "$CONFIG" ps

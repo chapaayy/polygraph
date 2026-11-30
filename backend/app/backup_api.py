@@ -122,8 +122,8 @@ def router(admin,same_origin,storage):
     @api.put("/policy")
     def update(body:Settings,request:Request):
         admin(request);same_origin(request)
-        value=policy({"enabled":body.enabled,"hour_utc":body.hour_utc,"keep":body.keep})
         with errors(),admitted(storage(),1024,1) as (conn,check):
+            value=policy({"enabled":body.enabled,"hour_utc":body.hour_utc,"keep":body.keep})
             row=conn.execute("UPDATE backup_policy SET enabled=%s,hour_utc=%s,keep=%s,revision=revision+1 WHERE singleton AND revision=%s RETURNING revision",(value["enabled"],value["hour_utc"],value["keep"],body.revision)).fetchone()
             if not row:raise RevisionConflict("backup_policy_changed")
             return row
