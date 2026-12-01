@@ -16,7 +16,7 @@ async function login(page,username,pass){
   await page.getByLabel('Логин',{exact:true}).fill(username)
   await page.getByLabel('Пароль',{exact:true}).fill(pass)
   await page.getByRole('button',{name:'Войти',exact:true}).click()
-  await page.getByRole('heading',{name:'Производство',exact:true}).waitFor()
+  await page.getByRole('heading',{name:'Заявки',exact:true}).waitFor()
 }
 async function request(context,path,method='GET',data,status=200){
   const r=await context.request.fetch(url+'/api'+path,{method,data,headers:{Origin:url}})
@@ -55,6 +55,7 @@ async function waitReceipt(path,id,field,expected){
 try{
   const page=await admin.newPage()
   await login(page,'',password)
+  await page.getByRole('button',{name:'Администрирование',exact:true}).click()
   await page.getByRole('button',{name:'Резервные копии',exact:true}).click()
   const backup=page.locator('section.backup')
   await backup.getByText('Расписание и хранение',{exact:true}).waitFor()
@@ -95,9 +96,11 @@ try{
   await row.getByText(/Повторная проверка: Успешно/).waitFor({timeout:30000})
   assert.equal((await request(admin,'/backups')).host.status,'success')
   await page.reload()
+  await page.getByRole('button',{name:'Администрирование',exact:true}).click()
   await page.getByRole('button',{name:'Резервные копии',exact:true}).click()
   await page.getByText(/Повторная проверка: Успешно/).first().waitFor()
   console.log('ADMIN_BROWSER_BACKUP_POLICY_CREATE_DOWNLOAD_VERIFY_OK')
+  await page.getByRole('button',{name:'Администрирование',exact:true}).click()
   await page.getByRole('button',{name:'Обновления',exact:true}).click()
   const updates=page.locator('section.updates')
   // Establish that the independent service has published a usable idle

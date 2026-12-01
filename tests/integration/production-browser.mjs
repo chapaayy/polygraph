@@ -47,7 +47,7 @@ async function login(page,username,pass){
   await page.getByLabel('Логин',{exact:true}).fill(username)
   await page.getByLabel('Пароль',{exact:true}).fill(pass)
   await page.getByRole('button',{name:'Войти',exact:true}).click()
-  await page.getByRole('heading',{name:'Производство',exact:true}).waitFor()
+  await page.getByRole('heading',{name:'Заявки',exact:true}).waitFor()
 }
 async function queryAction(page,action,expected={}){
   const response=page.waitForResponse(r=>r.url().includes('/api/production?')&&r.request().method()==='GET'&&Object.entries(expected).every(([k,v])=>new URL(r.url()).searchParams.get(k)===v))
@@ -66,6 +66,7 @@ try{
   const scope=source.scope_id, sid=source.source_id
   const job=await upload(admin,scope,sid,'2026-11-30T08:00:00Z')
   await waitJob(admin,job.id,['preview']);await confirm(admin,job.id);await waitJob(admin,job.id,['applied'])
+  await page.getByRole('button',{name:'Администрирование',exact:true}).click()
   await page.getByRole('button',{name:'Сотрудники',exact:true}).click()
   await page.getByLabel('Логин',{exact:true}).fill('planner')
   await page.getByLabel('Имя',{exact:true}).fill('Планировщик')
@@ -208,6 +209,7 @@ try{
   assert.equal(history.comments.filter(x=>x.body.startsWith('<img src=x')).length,2)
   for(const c of importers)await c.close()
   console.log('PRODUCTION_REAL_RBAC_CSRF_XSS_REVOKE_CONCURRENT_USERS_OK')
+  await page.getByRole('button',{name:'Настройки',exact:true}).click()
   await page.getByRole('button',{name:'Правила обработки',exact:true}).click()
   await page.getByLabel('Название версии').fill('Синтетическое правило')
   await page.getByLabel('Период новизны').fill('3')

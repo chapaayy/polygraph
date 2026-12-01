@@ -8,8 +8,8 @@ try {
   await page.goto('https://localhost')
   await page.getByLabel('Пароль',{exact:true}).fill(process.env.POLYGRAPH_TEST_ADMIN_PASSWORD)
   await page.getByRole('button',{name:'Войти',exact:true}).click()
-  await page.getByRole('button',{name:'Импорт',exact:true}).click()
-  await page.getByRole('heading',{name:'Импорт выгрузки 1С'}).waitFor()
+  await page.getByRole('button',{name:'Настройки',exact:true}).click()
+  await page.getByRole('button',{name:'Источники выгрузок',exact:true}).click()
   const add=page.getByText('Добавить источник',{exact:true})
   if(await add.isVisible())await add.click()
   await page.getByLabel('Название',{exact:true}).fill('UI test source')
@@ -18,6 +18,8 @@ try {
   const created=await sourceResponse
   assert.equal(created.status(),201,'create source HTTP status: '+created.status())
   const source=await created.json()
+  await page.getByRole('button',{name:'Импорт',exact:true}).click()
+  await page.getByRole('heading',{name:'Импорт выгрузки 1С'}).waitFor()
   await page.locator('#import-source option').filter({hasText:'UI test source'}).waitFor({state:'attached'})
   await page.locator('#import-source').selectOption(source.scope_id)
   console.log('IMPORT_SOURCE_CREATED_OK')
@@ -37,10 +39,9 @@ try {
     await count.waitFor({timeout:10000})
   }
   await upload()
-  await page.getByText('Предложения ручных сроков',{exact:true}).click()
-  const selects=page.locator('.job tbody select')
-  assert.ok(await selects.count()>0)
-  for(const select of await selects.all())await select.selectOption({index:1})
+  await page.getByText('Сроки из Excel (уточнение после импорта)',{exact:true}).click()
+  assert.equal(await page.locator('.job tbody select').count(),0)
+  assert.ok(await page.getByRole('button',{name:'Подтвердить импорт',exact:true}).isEnabled())
   await page.getByRole('button',{name:'Подтвердить импорт',exact:true}).click()
   await page.getByRole('heading',{name:/synthetic.xlsx — Принят/}).waitFor({timeout:45000})
 
@@ -56,7 +57,7 @@ try {
     return result.rows[0]
   }
   async function production(){
-    await page.getByRole('button',{name:'Производство',exact:true}).click()
+    await page.getByRole('button',{name:'Заявки',exact:true}).click()
     await page.locator('#prod-scope option').filter({hasText:'UI test source'}).waitFor({state:'attached'})
     await page.locator('#prod-scope').selectOption(scope)
     await page.getByLabel('Поиск продукции').fill('000900001')
@@ -111,6 +112,7 @@ try {
     await download.saveAs(process.env.POLYGRAPH_TEST_EXPORT)
   }finally{await download.delete()}
   await dialog.getByRole('button',{name:'Закрыть',exact:true}).click()
+  await page.getByRole('button',{name:'Настройки',exact:true}).click()
   await page.getByRole('button',{name:'Правила обработки',exact:true}).click()
   await page.getByLabel('Источник правил').selectOption(scope)
   await page.getByLabel('Название версии').fill('Final acceptance rule')

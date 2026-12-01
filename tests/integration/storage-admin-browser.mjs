@@ -9,6 +9,7 @@ try{
   await page.goto(url)
   await page.getByLabel('Пароль',{exact:true}).fill(process.env.POLYGRAPH_TEST_ADMIN_PASSWORD)
   await page.getByRole('button',{name:'Войти',exact:true}).click()
+  await page.getByRole('button',{name:'Администрирование',exact:true}).click()
   await page.getByRole('button',{name:'Хранилище',exact:true}).click()
   await page.getByRole('heading',{name:'Хранилище',exact:true}).waitFor()
   await page.getByText('Доступные inode',{exact:true}).first().waitFor()

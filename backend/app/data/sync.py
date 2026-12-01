@@ -219,8 +219,8 @@ class SyncStore:
                     proposal=info["proposal"]
                     kind=proposal["kind"]
                     if kind=="proposal":
-                        choice=choices.get(key)
-                        if choice is None: raise ImportConflict("confirm_plan_year")
+                        choice=choices.get(key,"skip")
+                        # Ambiguous dates stay in the immutable source rows for later planning.
                         if choice=="skip": continue
                         if choice not in proposal["candidates"]: raise ImportConflict("invalid_plan_choice")
                         initial[key]=("date",date.fromisoformat(choice),None)

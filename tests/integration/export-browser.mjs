@@ -22,7 +22,7 @@ async function login(page,username,pass){
   await page.goto(url);await page.getByLabel('Логин',{exact:true}).fill(username)
   await page.getByLabel('Пароль',{exact:true}).fill(pass)
   await page.getByRole('button',{name:'Войти',exact:true}).click()
-  await page.getByRole('heading',{name:'Производство',exact:true}).waitFor()
+  await page.getByRole('heading',{name:'Заявки',exact:true}).waitFor()
 }
 const browser=await chromium.launch()
 const admin=await browser.newContext({ignoreHTTPSErrors:true,acceptDownloads:true,viewport:{width:1440,height:900}})
@@ -43,7 +43,7 @@ try{
   const choices=Object.fromEntries(Object.entries(v.plans).filter(([k,p])=>p.initial&&p.proposal.kind==='proposal').map(([k,p])=>[k,p.proposal.candidates[0]]))
   await json(admin,'/imports/'+j.id+'/confirm','POST',{token:v.token,choices},202);await poll(admin,j.id,'applied')
   await p.getByRole('button',{name:'Импорт',exact:true}).click()
-  await p.getByRole('button',{name:'Производство',exact:true}).click()
+  await p.getByRole('button',{name:'Заявки',exact:true}).click()
   await p.locator('.desktop-table tbody tr').first().waitFor()
   await p.getByLabel('Поиск продукции').fill('000900032')
   const queryResponse=p.waitForResponse(r=>r.url().includes('/api/production?')&&new URL(r.url()).searchParams.get('search')==='000900032')

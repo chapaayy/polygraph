@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {ref,onMounted,onUnmounted,computed} from 'vue'
-const props=defineProps<{actor:string,canManageSources:boolean}>()
+const props=defineProps<{actor:string,canManageSources:boolean,sourcesOnly?:boolean}>()
+const emit=defineEmits<{navigate:[tab:string]}>()
 type Source={source_id:string,scope_id:string,name:string,scope_key:string,source_at:string|null}
 type Job={id:string,actor:string,filename:string,state:string,source_at:string,coverage:string,error_code:string|null,cleanup_pending:boolean,created_at:string,revision:number|null,summary?:{rows:number,products:number,observations:number,counts:Record<string,number>}}
 type Proposal={kind:string,date?:string,note?:string,candidates?:string[],reason?:string}
@@ -82,7 +83,7 @@ async function poll(){
     }
   }catch(e){fail(e)}finally{polling=false}
 }
-const canConfirm=computed(()=>!!preview.value&&['apply','noop'].includes(preview.value.status)&&!preview.value.errors.length&&(!preview.value.requires_shrink_confirmation||shrink.value||preview.value.status==='noop')&&(preview.value.status==='noop'||Object.entries(preview.value.plans).every(([k,v])=>!v.initial||v.proposal.kind!=='proposal'||!!choices.value[k])))
+const canConfirm=computed(()=>!!preview.value&&['apply','noop'].includes(preview.value.status)&&!preview.value.errors.length&&(!preview.value.requires_shrink_confirmation||shrink.value||preview.value.status==='noop'))
 async function confirm(){if(!active.value||!preview.value||!canConfirm.value)return;busy.value=true;error.value='';try{active.value=await api<Job>('/'+active.value.id+'/confirm','POST',{token:preview.value.token,allow_shrink:shrink.value,choices:choices.value});preview.value=null;await loadHistory()}catch(e){fail(e)}finally{busy.value=false}}
 async function cancel(){if(!active.value)return;busy.value=true;try{active.value=await api<Job>('/'+active.value.id+'/cancel','POST',{});preview.value=null;await loadHistory()}catch(e){fail(e)}finally{busy.value=false}}
 async function page(delta:number){offset.value=Math.max(0,offset.value+delta);try{await loadHistory()}catch(e){fail(e)}}
@@ -92,12 +93,15 @@ onUnmounted(()=>{alive=false;if(timer)clearInterval(timer);uploadRequest?.abort(
 </script>
 <template>
   <section class="import-panel">
-    <h1>Импорт выгрузки 1С</h1>
+    <h1>{{props.sourcesOnly?'Источники выгрузок':'Импорт выгрузки 1С'}}</h1>
     <p v-if="error" role="alert" class="err">{{error}}</p>
-    <details v-if="props.canManageSources&&!sources.length" open><summary>Создать источник данных</summary>
+    <details v-if="props.sourcesOnly&&props.canManageSources&&!sources.length" open><summary>Создать источник данных</summary>
       <form class="import-form" @submit.prevent="createSource"><label>Название<input v-model="name" required maxlength="200"></label><label>Набор выгрузки<input v-model="scopeName" required maxlength="200"></label><button :disabled="busy">Создать</button></form>
     </details>
-    <details v-else-if="props.canManageSources"><summary>Добавить источник</summary><form class="import-form" @submit.prevent="createSource"><label>Название<input v-model="name" required maxlength="200"></label><label>Набор<input v-model="scopeName" required maxlength="200"></label><button :disabled="busy">Создать</button></form></details>
+    <details v-else-if="props.sourcesOnly&&props.canManageSources"><summary>Добавить источник</summary><form class="import-form" @submit.prevent="createSource"><label>Название<input v-model="name" required maxlength="200"></label><label>Набор<input v-model="scopeName" required maxlength="200"></label><button :disabled="busy">Создать</button></form></details>
+    <div v-if="props.sourcesOnly" class="table-wrap"><table><thead><tr><th>Источник</th><th>Набор</th></tr></thead><tbody><tr v-for="s in sources" :key="s.scope_id"><td>{{s.name}}</td><td>{{s.scope_key}}</td></tr></tbody></table></div>
+    <template v-else>
+    <p v-if="!sources.length&&props.canManageSources"><button @click="emit('navigate','sources')">Настроить источник</button></p>
     <form class="import-form" @submit.prevent="upload">
       <label>Источник<select id="import-source" aria-label="Источник" v-model="scope" required><option value="" disabled>Выберите источник</option><option v-for="s in sources" :key="s.scope_id" :value="s.scope_id">{{s.name}} — {{s.scope_key}}</option></select></label>
       <label>Дата и время выгрузки (Самара)<input type="datetime-local" v-model="sourceAt" required step="60"></label>
@@ -118,16 +122,18 @@ onUnmounted(()=>{alive=false;if(timer)clearInterval(timer);uploadRequest?.abort(
         <p v-if="preview.status!=='apply'" role="status">{{preview.status==='noop'?'Совпадает с принятой выгрузкой':explain(preview.status)}}</p>
         <details v-for="(n,k) in preview.counts" :key="k"><summary>{{diffs[String(k)]||k}}: {{n}}</summary><ul class="compact"><li v-for="id in preview.diff[String(k)]" :key="id">{{id}} <span v-if="preview.changes[id]">— {{preview.changes[id].join(', ')}}</span><details v-if="preview.details[id]"><summary>Значения до / после</summary><table><tbody><tr v-for="(d,field) in preview.details[id]" :key="field"><th>{{field}}</th><td>{{valuesLabel(d.before)}}</td><td>{{valuesLabel(d.after)}}</td></tr></tbody></table><small>Детали ограничены по объёму; исходные наблюдения сохраняются полностью.</small></details></li></ul></details>
         <ul v-if="preview.errors.length" class="err"><li v-for="(e,i) in preview.errors" :key="i">{{e.code}} {{e.product||''}} {{e.row?'строка '+e.row:''}}</li></ul>
-        <details><summary>Предложения ручных сроков</summary><div class="table-wrap"><table><thead><tr><th>Номер</th><th>Из Excel</th><th>Текущий план</th><th>Выбор</th></tr></thead><tbody><tr v-for="(p,k) in preview.plans" :key="k"><td>{{k}}</td><td>{{p.proposal.date||p.proposal.note||p.proposal.candidates?.join(' / ')||p.proposal.reason||'Не задан'}}</td><td>{{p.local_plan?.date||p.local_plan?.note||p.local_plan?.kind||'Новая позиция'}}</td><td><select v-if="p.initial&&p.proposal.kind==='proposal'" v-model="choices[k]"><option value="">Подтвердите</option><option v-for="d in p.proposal.candidates" :key="d">{{d}}</option><option value="skip">Не назначать</option></select><span v-else-if="!p.initial">Сохранить текущий</span></td></tr></tbody></table></div></details>
+        <details><summary>Сроки из Excel (уточнение после импорта)</summary><div class="table-wrap"><table><thead><tr><th>Номер</th><th>Из Excel</th><th>Текущий план</th></tr></thead><tbody><tr v-for="(p,k) in preview.plans" :key="k"><td>{{k}}</td><td>{{p.proposal.date||p.proposal.note||p.proposal.candidates?.join(' / ')||'Не определён'}}</td><td>{{p.local_plan?.date||p.local_plan?.note||(p.initial?'Уточнить в планировании':'Сохранить текущий')}}</td></tr></tbody></table></div></details>
         <label v-if="preview.requires_shrink_confirmation"><input type="checkbox" v-model="shrink"> Подтверждаю пустую или резко уменьшившуюся полную выгрузку.</label>
         <button :disabled="busy||!canConfirm" @click="confirm">Подтвердить импорт</button>
       </template>
+      <div v-if="['applied','noop'].includes(active.state)" class="actions"><button @click="emit('navigate','production')">К заявкам</button><button @click="emit('navigate','planning')">К планированию</button></div>
     </section>
     <h2>История загрузок</h2><button @click="loadHistory().catch(fail)">Обновить</button>
-    <div class="table-wrap"><table><thead><tr><th>Файл</th><th>Автор</th><th>Дата выгрузки</th><th>Охват</th><th>Состояние</th><th>Строки / позиции</th><th>Ревизия</th></tr></thead><tbody><tr v-for="j in history" :key="j.id"><td><button v-if="props.canManageSources||j.actor===props.actor" class="link" @click="openJob(j.id)">{{j.filename}}</button><span v-else>{{j.filename}}</span></td><td>{{j.actor}}</td><td>{{localDate(j.source_at)}}</td><td>{{j.coverage}}</td><td>{{labels[j.state]||j.state}}<small v-if="j.error_code"> · {{explain(j.error_code)}}</small></td><td>{{j.summary?j.summary.rows+' / '+j.summary.products:'—'}}</td><td>{{j.revision??'—'}}</td></tr></tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th>Файл</th><th>Автор</th><th>Дата выгрузки</th><th>Охват</th><th>Состояние</th><th>Строки / позиции</th><th>Ревизия</th></tr></thead><tbody><tr v-for="j in history" :key="j.id"><td><button v-if="props.canManageSources||j.actor===props.actor" class="link" @click="openJob(j.id)">{{j.filename}}</button><span v-else>{{j.filename}}</span></td><td>{{j.actor}}</td><td>{{localDate(j.source_at)}}</td><td>{{({unknown:'Неизвестный',partial:'Частичный',complete:'Полный'} as Record<string,string>)[j.coverage]||'Неизвестный'}}</td><td>{{labels[j.state]||j.state}}<small v-if="j.error_code"> · {{explain(j.error_code)}}</small></td><td>{{j.summary?j.summary.rows+' / '+j.summary.products:'—'}}</td><td>{{j.revision??'—'}}</td></tr></tbody></table></div>
     <p v-if="!history.length">Загрузок пока нет.</p><div class="actions"><button :disabled="offset===0" @click="page(-30)">Назад</button><button :disabled="history.length<30" @click="page(30)">Далее</button></div>
+    </template>
   </section>
 </template>
 <style scoped>
-.import-panel h2{font-size:17px;margin:20px 0 8px}.import-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;align-items:end;margin:12px 0}.import-form label{display:grid;gap:4px;font-size:13px}.import-form input,.import-form select{min-width:0;width:100%}.hint{color:#606971;font-size:13px}.err{color:#a22626}.job{border:1px solid #d5d9de;background:white;padding:12px;margin:16px 0}.actions{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.table-wrap{overflow:auto;max-height:430px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:7px 9px;border-bottom:1px solid #ddd}th{position:sticky;top:0;background:#f0f2f5}.link{border:0;background:none;color:#2459a1;padding:0;text-align:left}.compact{max-height:180px;overflow:auto}details{margin:8px 0}summary{cursor:pointer}small{color:#676767}
+.import-panel h2{font-size:17px;margin:20px 0 8px}.import-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;align-items:end;margin:12px 0}.import-form label{display:grid;gap:4px;font-size:13px}.import-form input,.import-form select{min-width:0;width:100%}.hint{color:#606971;font-size:13px}.err{color:#a22626}.job{border:1px solid var(--border);background:var(--panel);padding:12px;margin:16px 0}.actions{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.table-wrap{overflow:auto;max-height:430px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:7px 9px;border-bottom:1px solid #ddd}th{position:sticky;top:0;background:var(--panel-alt)}.link{border:0;background:none;color:var(--text);padding:0;text-align:left}.compact{max-height:180px;overflow:auto}details{margin:8px 0}summary{cursor:pointer}small{color:#676767}
 </style>
