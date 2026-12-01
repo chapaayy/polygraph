@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'scripts/test_update.py'
       - 'backend/app/data/**'
       - 'backend/app/storage/**'
       - 'backend/app/config.py'

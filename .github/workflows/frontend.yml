@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'scripts/test_update.py'
       - 'frontend/**'
       - '.github/workflows/frontend.yml'
   workflow_dispatch:

@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'scripts/test_update.py'
       - 'infrastructure/host/updater.py'
       - 'infrastructure/host/release_source.py'
       - 'backend/app/update_api.py'

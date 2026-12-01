@@ -39,7 +39,7 @@ def main():
     if config!=Path("/opt/print/config/deployment.env"):raise RuntimeError("standard deployment required")
     current=Path("/opt/print/current")
     release=current.resolve(strict=True)
-    if release.parent!=Path("/opt/print/releases") or not current.is_symlink():raise RuntimeError("installed release identity")
+    if release.parent!=Path("/opt/print/releases") or not current.is_symlink() or current.lstat().st_uid!=0 or config.is_symlink():raise RuntimeError("installed release identity")
     for path in (Path("/opt/print"),release.parent,release,config.parent,config):
         st=path.stat()
         if st.st_uid!=0 or st.st_mode&0o022:raise RuntimeError("unsafe installed path")
@@ -52,8 +52,9 @@ def main():
     target=sha(args.sha)
     print("ТЕСТОВОЕ обновление, не стабильный релиз:",old,"->",target,flush=True)
     # Confirmation comes from the actual controlling terminal, not piped code.
-    with open("/dev/tty","r+",encoding="utf-8") as tty:
-        tty.write("Введите TEST "+target+" для подтверждения: ");tty.flush()
+    with open("/dev/tty","w",encoding="utf-8") as prompt:
+        prompt.write("Введите TEST "+target+" для подтверждения: ");prompt.flush()
+    with open("/dev/tty","r",encoding="utf-8") as tty:
         if tty.readline().strip()!="TEST "+target:raise SystemExit("Отменено; изменений нет.")
     with lock():
         u=Updater(str(config))
@@ -64,6 +65,8 @@ def main():
         request=mailbox.get("request_id")
         if request and request!=u.state.get("request_id"):raise RuntimeError("pending web update request")
         offer=test_offer(old,target,github,sha)
+        if json.loads(u.sql(release,"SELECT row_to_json(c) FROM update_control c WHERE singleton","polygraph")).get("request_id")!=request:
+            raise RuntimeError("web update request changed")
         print("Проверки GitHub Actions подтверждены. Запускается штатная транзакция updater.",flush=True)
         u.apply(target,request,verified_offer=offer)
         if u.state.get("phase")!="success":raise RuntimeError("test update not successful")
