@@ -26,7 +26,7 @@ EXTRA={"manual_status":"Ручной статус","assignment":"Ответст�
        "completion":"Выполнение (предварительно)"}
 FIELDS=dict(COLUMNS)|EXTRA
 FILTERS={"search","presence","plan","deadline","manager","client","operation","status","sort","direction","group","category",
-         "new_from","new_to","plan_from","plan_to","deadline_from","deadline_to"}
+         "new_from","new_to","plan_from","plan_to","deadline_from","deadline_to","section","order"}
 FORMATS=("auto","text","date","number")
 UNITS=("product","order","observation")
 
@@ -67,7 +67,7 @@ def normalize_config(config,fields=FIELDS):
 def original():
     return {"unit":"observation","filters":{"presence":"present"},"categories":[],"selected":None,
         "columns":[{"key":k,"label":"" if k=="plan" else v,"width":18 if k in ("plan","number") else 24,"format":"date" if k in DATE_FIELDS else "auto"}
-                   for k,v in COLUMNS if k not in ("presence","priority","first_seen","last_seen")],
+                   for k,v in COLUMNS if k not in ("presence","priority","first_seen","last_seen","agreed_date","actual_date","raw_plan","completion")],
         "sorts":[],"groups":[],"current_view":False}
 
 def presets():
@@ -80,7 +80,9 @@ def presets():
         ("overdue","Просроченные",["overdue_plan","overdue_source"],{"presence":"present"}),
         ("active","Полный актуальный",[],{"presence":"present"})):
         c=original();c["filters"]=filters;c["categories"]=cats
-        if key!="original":c["unit"]="product";c["columns"].append({"key":"completion","label":EXTRA["completion"],"width":24,"format":"auto"})
+        if key!="original":
+            c["unit"]="product"
+            c["columns"].extend({"key":k,"label":FIELDS[k],"width":24,"format":"date" if k.endswith("_date") else "auto"} for k in ("agreed_date","actual_date","completion"))
         result.append({"id":key,"name":label,"config":c,"builtin":True})
     return result
 
@@ -150,7 +152,7 @@ def catalog(store,scope,conn):
 
 def local_cells(row,comment):
     plan=typed(row["plan_date"],"date") if row["plan_kind"]=="date" else typed(row["plan_note"])
-    return {"plan":plan,"number":typed(row["number"]),"order":typed(row["order_key"]),
+    return {"plan":plan,"agreed_date":typed(row["agreed_date"],"date"),"actual_date":typed(row["actual_date"],"date"),"number":typed(row["number"]),"order":typed(row["order_key"]),
         "presence":typed("Нет в полной выгрузке" if row["presence"]=="absent" else "В выгрузке"),
         "priority":typed(str(row["priority"]) if row["priority"] is not None else None,"number"),
         "first_seen":typed(row["first_seen"].isoformat()),"last_seen":typed(row["last_seen"].isoformat()),
@@ -233,7 +235,7 @@ class ExportStore:
                 obs=[];offset=0
                 while True:
                     checkpoint()
-                    page=self.production.observations(scope,pid,p["last_projection_id"],offset,5,connection=conn)
+                    page=self.production.observations(scope,pid,p["last_projection_id"],offset,5,connection=conn,section=kwargs.get("section",""))
                     if observations+page["total"]>MAX_ROWS:raise ExportLimit("too_many_observations")
                     if cfg["unit"]=="observation" and (observations+page["total"])*len(cfg["columns"])>MAX_CELLS:raise ExportLimit("export_cell_limit")
                     for o in page["observations"]:
@@ -284,4 +286,4 @@ class ExportStore:
     def preview(self,scope,config):
         report=self.collect(scope,config)
         return {k:v for k,v in report.items() if k!="rows"}|{"rows":report["rows"][:20],
-                "warning":"Выполнение определяется только явно настроенными ручными статусами. Неизвестный статус и отсутствие не означают выполнение или невыполнение."}
+                "warning":"Выполнение определяется по явно введённой фактической дате или настроенным ручным статусам. Неизвестный статус и отсутствие не означают выполнение или невыполнение."}

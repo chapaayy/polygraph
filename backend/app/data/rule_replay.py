@@ -91,7 +91,7 @@ class RuleReplay:
             refs=conn.execute("""SELECT DISTINCT last_projection_id id FROM scope_product_state WHERE scope_id=%s
                UNION SELECT projection_id FROM scope_current WHERE scope_id=%s LIMIT 33""",(scope,scope)).fetchall()
             if len(refs)>MAX_PROJECTIONS:raise ReplayLimit("too_many_active_snapshots")
-            states=conn.execute("""SELECT st.product_id,st.last_projection_id,st.presence,l.manual_status,coalesce(l.revision,0) local_revision
+            states=conn.execute("""SELECT st.product_id,st.last_projection_id,st.presence,l.manual_status,l.actual_date,coalesce(l.revision,0) local_revision
                 FROM scope_product_state st LEFT JOIN product_local_state l ON l.product_id=st.product_id
                 WHERE st.scope_id=%s ORDER BY st.product_id LIMIT 10001""",(scope,)).fetchall()
             if len(states)>MAX_PREVIEW_ROWS:raise ReplayLimit("scope_size_limit")
@@ -130,7 +130,8 @@ class RuleReplay:
             state_token=[{**r,"product_id":str(r["product_id"]),"last_projection_id":str(r["last_projection_id"])} for r in states]
             effects=Counter()
             for row in states:
-                a=classify(row["manual_status"],before);b=classify(row["manual_status"],target)
+                a=b="completed" if row["actual_date"] is not None else None
+                if a is None:a=classify(row["manual_status"],before);b=classify(row["manual_status"],target)
                 if a!=b:effects[a+" → "+b]+=1
             new_events=conn.execute("""SELECT e.product_id,ep.snapshot_id,
                     (ei.source_at AT TIME ZONE 'Europe/Samara')::date AS source_day

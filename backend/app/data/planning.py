@@ -6,8 +6,10 @@ from .snapshots import uuid
 from .local import RevisionConflict
 from .write import admitted
 
-def set_plans(manager,items,*,actor,kind,plan_date=None,note=None):
+def set_plans(manager,items,*,actor,kind,plan_date=None,note=None,stage='preliminary'):
     text(actor,200,empty=False)
+    if stage not in ("preliminary","agreed","actual") or (stage!="preliminary" and kind=="note"):
+        raise ValueError("plan stage")
     if kind=="date":
         if type(plan_date) is not date or note is not None: raise ValueError("exact date required")
     elif kind=="note":
@@ -23,7 +25,7 @@ def set_plans(manager,items,*,actor,kind,plan_date=None,note=None):
         pid=uuid(item["product_id"]);rev=item["revision"]
         if pid in selected or type(rev) is not int or rev<0:raise ValueError("duplicate or invalid revision")
         selected[pid]=rev
-    with admitted(manager,len(canonical({"kind":kind,"date":plan_date.isoformat() if plan_date else None,"note":note}))*len(selected)+1024,len(selected)*2) as (conn,check):
+    with admitted(manager,len(canonical({"stage":stage,"kind":kind,"date":plan_date.isoformat() if plan_date else None,"note":note}))*len(selected)+1024,len(selected)*2) as (conn,check):
         existing=conn.execute("SELECT id FROM products WHERE id=ANY(%s) ORDER BY id FOR UPDATE",(list(selected),)).fetchall()
         if len(existing)!=len(selected):raise KeyError("product_not_found")
         states={r["product_id"]:r for r in conn.execute("SELECT * FROM product_local_state WHERE product_id=ANY(%s) FOR UPDATE",(list(selected),))}
@@ -32,12 +34,19 @@ def set_plans(manager,items,*,actor,kind,plan_date=None,note=None):
         results=[]
         for i,pid in enumerate(sorted(selected)):
             old=states.get(pid);revision=selected[pid]+1
-            if old and (old["plan_kind"],old["plan_date"],old["plan_note"])==(kind,plan_date,note):
+            previous={"plan_kind":"unset","plan_date":None,"plan_note":None,"agreed_date":None,"actual_date":None,
+                      "priority":None,"manual_status":None,"assignment":None}
+            if old:previous.update({k:old[k] for k in previous})
+            state=previous.copy()
+            if stage=="preliminary":state.update(plan_kind=kind,plan_date=plan_date,plan_note=note)
+            else:state[stage+"_date"]=plan_date if kind=="date" else None
+            if old and state==previous:
                 results.append({"product_id":pid,"revision":selected[pid]});continue
-            state={"plan_kind":kind,"plan_date":plan_date.isoformat() if plan_date else None,"plan_note":note,
-                   **{k:old[k] if old else None for k in ("priority","manual_status","assignment")}}
-            if old:conn.execute("UPDATE product_local_state SET revision=%s,plan_kind=%s,plan_date=%s,plan_note=%s WHERE product_id=%s",(revision,kind,plan_date,note,pid))
-            else:conn.execute("INSERT INTO product_local_state(product_id,revision,plan_kind,plan_date,plan_note) VALUES(%s,%s,%s,%s,%s)",(pid,revision,kind,plan_date,note))
+            values=tuple(state[k] for k in ("plan_kind","plan_date","plan_note","agreed_date","actual_date"))
+            if old:conn.execute("UPDATE product_local_state SET revision=%s,plan_kind=%s,plan_date=%s,plan_note=%s,agreed_date=%s,actual_date=%s WHERE product_id=%s",(revision,*values,pid))
+            else:conn.execute("INSERT INTO product_local_state(product_id,revision,plan_kind,plan_date,plan_note,agreed_date,actual_date) VALUES(%s,%s,%s,%s,%s,%s,%s)",(pid,revision,*values))
+            for k in ("plan_date","agreed_date","actual_date"):
+                if state[k] is not None:state[k]=state[k].isoformat()
             conn.execute("INSERT INTO product_local_history(product_id,revision,actor,state) VALUES(%s,%s,%s,%s)",(pid,revision,actor,Jsonb(state)))
             results.append({"product_id":pid,"revision":revision})
             if i%16==0:check()

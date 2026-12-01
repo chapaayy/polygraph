@@ -32,14 +32,18 @@ class LocalStore:
         values=(plan_kind,plan_date,plan_note,priority,manual_status,assignment)
         state=dict(zip(("plan_kind","plan_date","plan_note","priority","manual_status","assignment"),values))
         state["plan_date"]=plan_date.isoformat() if plan_date else None
-        with admitted(self.manager,len(canonical(state))+512,2) as (conn,check):
+        with admitted(self.manager,len(canonical(state))+768,2) as (conn,check):
             # A stable product row serializes first creation as well as updates.
             if not conn.execute("SELECT id FROM products WHERE id=%s FOR UPDATE",(product,)).fetchone():
                 raise KeyError("product not found")
-            current=conn.execute("SELECT revision FROM product_local_state WHERE product_id=%s FOR UPDATE",(product,)).fetchone()
+            current=conn.execute("SELECT * FROM product_local_state WHERE product_id=%s FOR UPDATE",(product,)).fetchone()
             actual=current["revision"] if current else 0
             if actual!=expected_revision: raise RevisionConflict("local state revision changed")
             revision=actual+1
+            if current:
+                # The legacy whole-state API does not edit these independent dates.
+                for k in ("agreed_date","actual_date"):
+                    if current.get(k) is not None:state[k]=current[k].isoformat()
             if current:
                 conn.execute("""UPDATE product_local_state SET revision=%s,plan_kind=%s,plan_date=%s,plan_note=%s,
                     priority=%s,manual_status=%s,assignment=%s WHERE product_id=%s""",(revision,*values,product))

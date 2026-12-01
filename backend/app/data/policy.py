@@ -3,7 +3,7 @@
 No confirmed completion vocabulary exists. Unknown is deliberately not
 equivalent to completed or explicitly incomplete. No inference from absence.
 """
-VERSION="provisional-1"
+VERSION="provisional-2"
 CATEGORIES={
     "new":"Впервые в выбранном импорте / периоде",
     "incomplete":"Явно невыполненные (по настроенному правилу)",
@@ -15,8 +15,8 @@ CATEGORIES={
     "overdue_source":"Просрочен срок 1С",
 }
 def completion_expr():
-    # Exact explicit LOCAL status mapping only. No inference from source text or presence.
-    return """CASE WHEN coalesce(rs.config->'completed_statuses','[]'::jsonb) ? l.manual_status THEN 'completed'
+    # Explicit actual date or local status mapping. No inference from absence.
+    return """CASE WHEN l.actual_date IS NOT NULL THEN 'completed' WHEN coalesce(rs.config->'completed_statuses','[]'::jsonb) ? l.manual_status THEN 'completed'
       WHEN coalesce(rs.config->'incomplete_statuses','[]'::jsonb) ? l.manual_status THEN 'incomplete'
       ELSE 'unknown' END"""
 
@@ -28,7 +28,7 @@ def category_sql(kind,overdue_source):
     if kind in ("unknown","incomplete","completed"):return completion_sql(kind)
     if kind=="present":return "st.presence='present'"
     if kind=="absent":return "st.presence='absent'"
-    if kind=="overdue_plan":return "l.plan_kind='date' AND l.plan_date < %(today)s::date"
+    if kind=="overdue_plan":return "coalesce(l.agreed_date,l.plan_date) < %(today)s::date"
     if kind=="overdue_source":return overdue_source
     if kind=="new":
         return """EXISTS (SELECT 1 FROM change_events e JOIN projection_versions ep ON ep.id=e.projection_id

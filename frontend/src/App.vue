@@ -8,12 +8,13 @@ import StoragePanel from './StoragePanel.vue'
 import BackupPanel from './BackupPanel.vue'
 import UpdatePanel from './UpdatePanel.vue'
 import UiIcon from './UiIcon.vue'
+import SectionsPanel from './SectionsPanel.vue'
 import './map-tokens.css'
 type Session={authenticated:boolean,actor:string,display_name:string,role:string,permissions:string[]}
 const username=ref(''),password=ref(''), session=ref<Session|null>(null),loading=ref(true),error=ref(''),busy=ref(false)
 const tab=ref('production'),collapsed=ref(false),drawer=ref(false)
 const adminTabs=[['accounts','Сотрудники'],['system','Хранилище'],['backup','Резервные копии'],['updates','Обновления']]
-const settingsTabs=[['rules','Правила обработки'],['sources','Источники выгрузок']]
+const settingsTabs=[['rules','Правила обработки'],['sources','Источники выгрузок'],['sections','Производственные участки']]
 const nav=[{id:'production',label:'Заявки',icon:'photos',permission:''},{id:'planning',label:'Планирование',icon:'queue',permission:''},{id:'import',label:'Импорт',icon:'references',permission:'import'},{id:'export',label:'Экспорт',icon:'results',permission:'export'},{id:'rules',label:'Настройки',icon:'settings',permission:'admin'},{id:'accounts',label:'Администрирование',icon:'users',permission:'admin'}] as const
 const inAdmin=computed(()=>adminTabs.some(([id])=>id===tab.value))
 const inSettings=computed(()=>settingsTabs.some(([id])=>id===tab.value))
@@ -70,6 +71,7 @@ onMounted(check)
           <ImportPanel v-else-if="tab==='sources'&&permits('admin')" :actor="session.actor" :can-manage-sources="true" sources-only/>
           <AccountsPanel v-else-if="tab==='accounts'&&permits('admin')"/>
           <RulesPanel v-else-if="tab==='rules'&&permits('admin')"/>
+          <SectionsPanel v-else-if="tab==='sections'&&permits('admin')"/>
           <StoragePanel v-else-if="tab==='system'&&permits('admin')"/>
           <BackupPanel v-else-if="tab==='backup'&&permits('admin')"/>
           <UpdatePanel v-else-if="tab==='updates'&&permits('admin')"/>

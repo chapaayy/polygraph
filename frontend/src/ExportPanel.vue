@@ -13,7 +13,7 @@ const busy=ref(false),error=ref(''),notice=ref(''),presetName=ref(''),shared=ref
 let request:AbortController|null=null
 const filters=[['search','Номер, заявка, клиент'],['manager','Менеджер'],['client','Контрагент'],['operation','Операция'],['status','Статус операции']]
 const ranges=[['new_from','Новые с'],['new_to','Новые по'],['plan_from','Ручной план с'],['plan_to','Ручной план по'],['deadline_from','Срок 1С с'],['deadline_to','Срок 1С по']]
-const days=[['all','Все'],['today','Сегодня'],['tomorrow','Завтра'],['overdue','Просрочено'],['none','Нет даты']]
+const days=[['all','Все'],['unplanned','Без назначенного срока'],['planned','Запланированные'],['agreed','Согласованные'],['actual','Фактические'],['today','Сегодня'],['tomorrow','Завтра'],['overdue','Просрочено'],['none','Нет даты']]
 const allFields=computed(()=>Object.entries(opts.value?.columns||{}))
 const canEditPreset=computed(()=>!presetId.value||props.isAdmin||!shared.value)
 const remaining=computed(()=>allFields.value.filter(([k])=>!cfg.value?.columns.some(c=>c.key===k)))

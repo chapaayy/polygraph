@@ -68,9 +68,10 @@ def seed(fixture):
     assert req(q)["rows"][0]["plan_date"]=="2026-12-11"
     print("FINAL_VM_BASELINE_BUSINESS_DATA_OK")
 
-def fingerprint():
+def fingerprint(legacy=False):
     os.chdir(BASE/"current")
-    assert pg("SELECT version_num FROM alembic_version")=="0015_backup_control_constraints"
+    version=pg("SELECT version_num FROM alembic_version")
+    assert version in (("0015_backup_control_constraints","0016_planning_sections") if legacy else ("0016_planning_sections",))
     assert pg("SELECT count(*) FROM storage_objects")=="0"
     assert pg("SELECT coalesce(sum(remaining_bytes),0) FROM storage_objects")=="0"
     h=hashlib.sha256()
@@ -83,7 +84,18 @@ def fingerprint():
             h.update(str(f.relative_to(p)).encode())
             h.update(f.read_bytes())
     assert CA.is_file()
-    state={"tables":digest_tables(str(CONFIG),"polygraph"),"identity_digest":h.hexdigest()}
+    tables=digest_tables(str(CONFIG),"polygraph")
+    if legacy:
+        # Cross-version comparison only; verify new additive fields are empty and hash all original local-state fields.
+        tables.pop("alembic_version",None)
+        if version=="0016_planning_sections":
+            assert pg("SELECT count(*) FROM production_section_settings")=="0"
+            assert pg("SELECT count(*) FROM product_local_state WHERE agreed_date IS NOT NULL OR actual_date IS NOT NULL")=="0"
+            tables.pop("production_section_settings")
+            raw=pg("SELECT encode(sha256(convert_to((to_jsonb(t)-'agreed_date'-'actual_date')::text,'UTF8')),'hex') FROM product_local_state t ORDER BY 1")
+            rows=raw.splitlines() if raw else []
+            tables["product_local_state"]={"rows":len(rows),"sha256":hashlib.sha256("".join(x+"\n" for x in rows).encode()).hexdigest()}
+    state={"tables":tables,"identity_digest":h.hexdigest()}
     # A single aggregate is used only in the private CI comparison file.
     print(hashlib.sha256(json.dumps(state,sort_keys=True).encode()).hexdigest())
 
@@ -143,7 +155,7 @@ def observe(phase):
 if __name__=="__main__":
     action=sys.argv[1]
     if action=="seed":seed(sys.argv[2])
-    elif action=="fingerprint":fingerprint()
+    elif action=="fingerprint":fingerprint(len(sys.argv)>2 and sys.argv[2]=="legacy")
     elif action=="health":health()
     elif action=="update":update(sys.argv[2],sys.argv[3],sys.argv[4]=="interrupt")
     elif action=="observe":observe(sys.argv[2])

@@ -6,7 +6,7 @@ remote=file:///home/ci/polygraph-mirror.git
 journal=/mnt/polygraph-storage/system/updater-state.json
 phase=before_update
 checkpoint mount_return
-vmprobe fingerprint > "$tmp/before-update"
+vmprobe fingerprint legacy > "$tmp/before-update"
 grep -Eq '^[a-f0-9]{64}$' "$tmp/before-update"
 
 phase=update_interruption
@@ -44,7 +44,7 @@ done
 [[ "$state" == rolled_back ]]
 guest "sudo python3 -c 'import json,os;from pathlib import Path;v=json.load(open(\"$journal\"));assert v[\"current\"]==\"$BASELINE\" and not v[\"writes_opened\"];assert not Path(\"/opt/print/config/update-in-progress\").exists();assert os.readlink(\"/opt/print/current\").endswith(\"/$BASELINE\")'"
 vmprobe health
-vmprobe fingerprint > "$tmp/after-rollback"
+vmprobe fingerprint legacy > "$tmp/after-rollback"
 cmp -s "$tmp/before-update" "$tmp/after-rollback"
 checkpoint update_reboot_rollback
 echo FINAL_VM_AUTOMATIC_ROLLBACK_DATA_SECRETS_TLS_OK
@@ -53,8 +53,9 @@ phase=update_success
 vmprobe update "$remote" "$TARGET" complete
 guest "sudo python3 -c 'import json,os;v=json.load(open(\"$journal\"));assert v[\"phase\"]==\"success\" and v[\"writes_opened\"] and v[\"current\"]==\"$TARGET\";assert os.readlink(\"/opt/print/current\").endswith(\"/$TARGET\")'"
 vmprobe health
+vmprobe fingerprint legacy > "$tmp/after-update-legacy"
+cmp -s "$tmp/before-update" "$tmp/after-update-legacy"
 vmprobe fingerprint > "$tmp/after-update"
-cmp -s "$tmp/before-update" "$tmp/after-update"
 checkpoint update_success
 echo FINAL_VM_UPDATE_DATA_SECRETS_TLS_OK
 

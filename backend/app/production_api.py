@@ -8,6 +8,7 @@ from pydantic import BaseModel,Field
 import psycopg
 from .data.production import ProductionStore
 from .data.planning import set_plans,preferences
+from .data.sections import inventory as section_inventory,save as save_sections
 from .data.local import LocalStore,RevisionConflict
 from .data.accounts import Accounts
 from .storage.manager import InsufficientStorage
@@ -19,8 +20,12 @@ class PlanItem(BaseModel):
 class Plans(BaseModel):
     items:list[PlanItem]=Field(min_length=1,max_length=100)
     kind:str
+    stage:str='preliminary'
     plan_date:date|None=None
     note:str|None=Field(default=None,max_length=2000)
+class Sections(BaseModel):
+    revision:int=Field(ge=0)
+    sections:list[dict[str,Any]]=Field(max_length=24)
 class Comment(BaseModel):
     body:str=Field(min_length=1,max_length=4000)
 class Preferences(BaseModel):
@@ -56,21 +61,36 @@ def router(can_read,can_plan,admin,same_origin,storage):
         can_read(request)
         with errors():return ProductionStore(storage()).scopes()
 
+    @api.get("/production/sections")
+    def sections(request:Request):
+        can_read(request)
+        with errors():return section_inventory(storage())
+
+    @api.get("/settings/sections")
+    def section_settings(request:Request):
+        admin(request)
+        with errors():return section_inventory(storage(),True)
+
+    @api.put("/settings/sections")
+    def update_sections(body:Sections,request:Request):
+        user=admin(request);same_origin(request)
+        with errors():return save_sections(storage(),body.sections,body.revision,user["actor"])
+
     @api.get("/production")
     def production(request:Request,scope:UUID,search:str=Query("",max_length=200),presence:str="present",
                    plan:str="all",deadline:str="all",category:str="all",manager:str=Query("",max_length=200),client:str=Query("",max_length=200),
-                   operation:str=Query("",max_length=200),status:str=Query("",max_length=200),sort:str="plan",
+                   operation:str=Query("",max_length=200),status:str=Query("",max_length=200),section:str=Query("",max_length=64),order:str=Query("",max_length=300),sort:str="plan",
                    direction:str="asc",group:str="none",limit:int=Query(30,ge=1,le=50),offset:int=Query(0,ge=0,le=100000)):
         can_read(request)
         with errors():return ProductionStore(storage()).query(scope,search=search,presence=presence,plan=plan,
                     deadline=deadline,category=category,manager=manager,client=client,operation=operation,status=status,
-                    sort=sort,direction=direction,group=group,limit=limit,offset=offset)
+                    sort=sort,direction=direction,group=group,limit=limit,offset=offset,section=section,order=order)
 
     @api.get("/production/{product}/observations")
     def observations(product:UUID,scope:UUID,request:Request,projection:UUID|None=None,
-                     offset:int=Query(0,ge=0,le=10000),limit:int=Query(5,ge=1,le=10)):
+                     offset:int=Query(0,ge=0,le=10000),limit:int=Query(5,ge=1,le=10),section:str=Query('',max_length=64)):
         can_read(request)
-        with errors():return ProductionStore(storage()).observations(scope,product,projection,offset,limit)
+        with errors():return ProductionStore(storage()).observations(scope,product,projection,offset,limit,section=section)
 
     @api.get("/production/{product}/history")
     def history(product:UUID,scope:UUID,request:Request,offset:int=Query(0,ge=0,le=100000),limit:int=Query(20,ge=1,le=50)):
@@ -81,7 +101,7 @@ def router(can_read,can_plan,admin,same_origin,storage):
     def plans(body:Plans,request:Request):
         user=can_plan(request);same_origin(request)
         with errors():return set_plans(storage(),[x.model_dump() for x in body.items],actor=user["actor"],
-                                      kind=body.kind,plan_date=body.plan_date,note=body.note)
+                                      kind=body.kind,plan_date=body.plan_date,note=body.note,stage=body.stage)
 
     @api.post("/production/{product}/comments",status_code=201)
     def comment(product:UUID,body:Comment,request:Request):

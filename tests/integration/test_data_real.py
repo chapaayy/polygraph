@@ -508,6 +508,35 @@ class RealSync(unittest.TestCase):
         # Raw Excel datetime is retained, independently of manual date.
         self.assertEqual(updated["plan_date"],today)
         self.assertTrue(store.history(self.scope,a["product_id"])["local"])
+        # Independent dates share revision CAS and immutable history.
+        entry={"product_id":str(a["product_id"]),"revision":updated["local_revision"]}
+        agreed=date(2026,12,20)
+        set_plans(self.manager,[entry],actor="test",kind="date",plan_date=agreed,stage="agreed")
+        after=store.query(self.scope,search=a["number"])["rows"][0]
+        self.assertEqual(after["plan_date"],today)
+        self.assertEqual(after["agreed_date"],agreed)
+        self.assertIsNone(after["actual_date"])
+        with self.assertRaises(RevisionConflict):set_plans(self.manager,[entry],actor="test",kind="cleared",stage="agreed")
+        set_plans(self.manager,[dict(entry,revision=after["local_revision"])],actor="test",kind="date",plan_date=agreed,stage="actual")
+        after=store.query(self.scope,search=a["number"])["rows"][0]
+        self.assertEqual(after["completion"],"completed")
+        self.assertEqual(after["agreed_date"],agreed)
+        self.assertEqual(after["actual_date"],agreed)
+        self.assertEqual(store.history(self.scope,a["product_id"])["local"][0]["state"]["actual_date"],agreed.isoformat())
+        from backend.app.data.sections import inventory,save
+        config=inventory(self.manager)
+        custom=[{"id":"test-section","name":"Участок","color":"#123456","operations":[p["fields"]["operation"][0]]}]
+        try:
+            updated_sections=save(self.manager,custom,config["revision"],"test")
+            filtered=store.query(self.scope,search=p["number"],section="test-section")
+            self.assertEqual(filtered["total"],1)
+            self.assertEqual(filtered["rows"][0]["operation_count"],1)
+            self.assertEqual(store.observations(self.scope,p["product_id"],section="test-section")["total"],1)
+            self.assertEqual(store.observations(self.scope,p["product_id"])["total"],2)
+            with self.assertRaises(RevisionConflict):save(self.manager,[],config["revision"],"test")
+        finally:
+            saved_config=inventory(self.manager)
+            save(self.manager,config["sections"],saved_config["revision"],"test")
         settings={"columns":[{"key":"number","width":150,"visible":True},{"key":"plan","width":100,"visible":False}],
                   "sort":"number","direction":"desc","group":"order","scope":str(self.scope)}
         saved=preferences(self.manager,"test-"+str(self.scope),settings,0)
