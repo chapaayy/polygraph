@@ -99,6 +99,7 @@ class ProductionStore:
         args={"scope":scope,"today":today.isoformat(),"tomorrow":(today+timedelta(days=1)).isoformat(),
               "limit":limit,"offset":offset}
         clauses=["st.scope_id=%(scope)s"]
+        section=section or "";order=order or ""
         text(section,64);text(order,300)
         section_filter=" AND ob.operation_label=ANY(%(section_ops)s::text[])" if section else ""
         def obs(expr,condition=""):return observations(expr,condition+section_filter)
@@ -131,7 +132,7 @@ class ProductionStore:
             else:
                 op="<" if deadline=="overdue" else "="
                 key="today" if deadline=="overdue" else deadline
-                clauses.append("EXISTS ("+obs("1",f"AND {val} {op} %({key})s")+")")
+                clauses.append("EXISTS ("+obs("1",f"AND {val} {op} %({key})s::text")+")")
         if selected is not None:
             if type(selected) is not list or len(selected)>1000:raise ValueError("selected limit")
             args["selected"]=[uuid(x) for x in selected]
@@ -147,15 +148,15 @@ class ProductionStore:
             if values[a] and values[b] and values[a]>values[b]:raise ValueError("date range")
         for key,op in (("plan_from",">="),("plan_to","<=")):
             if args[key]:clauses.append(f"l.plan_kind='date' AND l.plan_date {op} %({key})s::date")
-        conditions=[f"production_date({value_expr('deadline')}) {op} %({key})s" for key,op in
+        conditions=[f"production_date({value_expr('deadline')}) {op} %({key})s::text" for key,op in
                     (("deadline_from",">="),("deadline_to","<=")) if args[key]]
         if conditions:clauses.append("EXISTS ("+obs("1","AND "+" AND ".join(conditions))+")")
         if category!='all':
             if category not in CATEGORIES:raise ValueError('category')
-            extra='EXISTS ('+obs('1',f"AND production_date({value_expr('deadline')}) < %(today)s")+')'
+            extra='EXISTS ('+obs('1',f"AND production_date({value_expr('deadline')}) < %(today)s::text")+')'
             clauses.append(category_sql(category,extra))
         if categories:
-            overdue="EXISTS ("+obs("1",f"AND production_date({value_expr('deadline')}) < %(today)s")+")"
+            overdue="EXISTS ("+obs("1",f"AND production_date({value_expr('deadline')}) < %(today)s::text")+")"
             clauses.append("("+" OR ".join("("+category_sql(k,overdue)+")" for k in categories)+")")
         base="""FROM scope_product_state st JOIN products p ON p.id=st.product_id
             JOIN orders o ON o.id=p.order_id LEFT JOIN product_local_state l ON l.product_id=p.id
@@ -176,7 +177,7 @@ class ProductionStore:
               imp.source_at AS observed_source_at,imp.coverage AS observed_coverage,
               {completion_expr()} AS completion,
               ({category_sql('new','FALSE')}) AS is_new,
-              (coalesce(l.agreed_date,l.plan_date) < %(today)s::date OR EXISTS ({obs('1',f'AND production_date({value_expr("deadline")}) < %(today)s')})) AS overdue,
+              (coalesce(l.agreed_date,l.plan_date) < %(today)s::date OR EXISTS ({obs('1',f'AND production_date({value_expr("deadline")}) < %(today)s::text')})) AS overdue,
               {group_expr(group,section_filter)} AS group_key
               {base} ORDER BY group_key NULLS LAST,{sort_expr(sort,section_filter)} {direction.upper()} NULLS LAST,st.product_id
               LIMIT %(limit)s OFFSET %(offset)s""",args).fetchall()
@@ -191,7 +192,7 @@ class ProductionStore:
                     FROM scope_product_state st JOIN operation_observations ob
                     ON ob.projection_id=st.last_projection_id AND ob.product_id=st.product_id
                     WHERE st.scope_id=%s AND st.product_id=ANY(%s) AND (%s::text[] IS NULL OR ob.operation_label=ANY(%s::text[])))
-                    SELECT r.product_id,r.n,r.rank,production_value(v.cells->0) AS raw_plan,
+                    SELECT r.product_id,r.n,r.rank,left(production_value(v.cells->0),256) AS raw_plan,
                        (SELECT jsonb_object_agg(c.value->'header'->>'value',
                           CASE WHEN length(production_value(v.cells->(c.idx::integer-1)))>256
                             THEN left(production_value(v.cells->(c.idx::integer-1)),256)||'…'

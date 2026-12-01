@@ -13,7 +13,8 @@ const busy=ref(false),error=ref(''),notice=ref(''),presetName=ref(''),shared=ref
 let request:AbortController|null=null
 const filters=[['search','Номер, заявка, клиент'],['manager','Менеджер'],['client','Контрагент'],['operation','Операция'],['status','Статус операции']]
 const ranges=[['new_from','Новые с'],['new_to','Новые по'],['plan_from','Ручной план с'],['plan_to','Ручной план по'],['deadline_from','Срок 1С с'],['deadline_to','Срок 1С по']]
-const days=[['all','Все'],['unplanned','Без назначенного срока'],['planned','Запланированные'],['agreed','Согласованные'],['actual','Фактические'],['today','Сегодня'],['tomorrow','Завтра'],['overdue','Просрочено'],['none','Нет даты']]
+const days=[['all','Все'],['today','Сегодня'],['tomorrow','Завтра'],['overdue','Просрочено'],['none','Нет даты']]
+const planningDays=[...days,['unplanned','Без назначенного срока'],['planned','Запланированные'],['agreed','Согласованные'],['actual','Фактические']]
 const allFields=computed(()=>Object.entries(opts.value?.columns||{}))
 const canEditPreset=computed(()=>!presetId.value||props.isAdmin||!shared.value)
 const remaining=computed(()=>allFields.value.filter(([k])=>!cfg.value?.columns.some(c=>c.key===k)))
@@ -99,7 +100,7 @@ onUnmounted(()=>request?.abort())
           <label>Единица строки<select v-model="cfg.unit" aria-label="Единица строки"><option value="order">Заявка</option><option value="product">Продукция</option><option value="observation">Операция / наблюдение</option></select></label>
           <label>Присутствие<select v-model="cfg.filters.presence" aria-label="Присутствие"><option value="all">Все</option><option value="present">В выгрузке</option><option value="absent">Нет в полной выгрузке</option></select></label>
           <label>Состояние текущего вида<select v-model="cfg.filters.category"><option value="all">Все</option><option value="new">Новые</option><option value="completed">Выполнено</option><option value="incomplete">Невыполнено</option><option value="unknown">Неизвестно</option></select></label>
-          <label>Ручной план<select v-model="cfg.filters.plan" aria-label="Ручной план"><option v-for="d in days" :key="d[0]" :value="d[0]">{{d[1]}}</option><option value="note">Пометка</option></select></label>
+          <label>Ручной план<select v-model="cfg.filters.plan" aria-label="Ручной план"><option v-for="d in planningDays" :key="d[0]" :value="d[0]">{{d[1]}}</option><option value="note">Пометка</option></select></label>
           <label>Срок 1С<select v-model="cfg.filters.deadline" aria-label="Срок 1С"><option v-for="d in days" :key="d[0]" :value="d[0]">{{d[1]}}</option></select></label>
         </div>
         <label v-if="props.selected.length"><input type="checkbox" :checked="cfg.selected!==null" @change="cfg.selected=cfg.selected===null?[...props.selected]:null"> Только выбранные ({{props.selected.length}})</label>

@@ -42,7 +42,7 @@ def normalize_config(config,fields=FIELDS):
     filters=config["filters"]
     if type(filters) is not dict or set(filters)-FILTERS:raise ValueError("filters")
     for k,v in filters.items():
-        if v is not None:text(v,200)
+        if v is not None:text(v,300 if k=="order" else 64 if k=="section" else 200)
     cats=config["categories"]
     if type(cats) is not list or len(cats)>len(CATEGORIES) or len(set(cats))!=len(cats) or any(k not in CATEGORIES for k in cats):raise ValueError("categories")
     selected=config["selected"]
