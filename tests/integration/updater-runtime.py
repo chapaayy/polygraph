@@ -30,7 +30,9 @@ def req(path,data=None,status=200,raw=False,who=None):
             assert r.status==status,(r.status,status)
             return json.load(r)
     except urllib.error.HTTPError as e:
-        assert e.code==status,(e.code,status)
+        try:detail=json.loads(e.read(4096)).get('detail')
+        except Exception:detail=None
+        assert e.code==status,(path.split('?')[0],e.code,status,detail if isinstance(detail,str) else None)
 password=Path("/run/polygraph-bootstrap/initial-admin-password").read_text().strip()
 assert req("/login",{"password":password})["authenticated"]
 system("stop","polygraph-updater.timer","polygraph-backup.timer")

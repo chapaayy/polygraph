@@ -40,7 +40,17 @@ try{
   await page.getByLabel('Размер журнала',{exact:true}).fill('5')
   await page.getByLabel('Число журналов',{exact:true}).fill('2')
   await page.getByRole('button',{name:'Сохранить лимиты',exact:true}).click()
-  await page.getByText('Политика хоста применена',{exact:true}).waitFor({timeout:110000})
+  const receiptDeadline=Date.now()+110000
+  while(Date.now()<receiptDeadline){
+    live=await get('/live')
+    const h=live.host_guard,c=live.registry?.control
+    if(h.policy_id===c?.policy_id&&h.policy?.temp_pool_mib===64&&h.policy?.log_mib===5&&h.policy?.log_files===2)break
+    if(h.policy_error&&h.policy_request_id===c?.policy_id)throw Error('Storage policy host failure: '+h.policy_error)
+    await new Promise(r=>setTimeout(r,1500))
+  }
+  assert.equal(live.host_guard.policy_id,live.registry.control.policy_id)
+  assert.equal(live.host_guard.policy.log_files,2)
+  await page.getByText('Политика хоста применена',{exact:true}).waitFor({timeout:10000})
   live=await get('/live')
   assert.equal(live.host_guard.policy.temp_pool_mib,64)
   assert.equal(live.host_guard.policy.log_mib,5)

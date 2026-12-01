@@ -53,6 +53,14 @@ try {
   await page.getByRole('heading',{name:/synthetic.xlsx — Отменён/}).waitFor({timeout:15000})
   await page.getByRole('heading',{name:'История загрузок'}).waitFor()
   await page.setViewportSize({width:390,height:844})
+  // A responsive transition must settle; still assert the actual document width.
+  await page.waitForFunction(()=>document.documentElement.scrollWidth<=window.innerWidth+1,{},{timeout:2000}).catch(async e=>{
+    console.log('MOBILE_OVERFLOW',await page.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,offenders:[...document.querySelectorAll('body *')].filter(el=>{const r=el.getBoundingClientRect();return r.right>innerWidth+1&&getComputedStyle(el).visibility!=='hidden'}).slice(0,20).map(el=>({tag:el.tagName,cls:el.className?.toString(),width:Math.round(el.getBoundingClientRect().width)}))})))
+    throw e
+  })
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1))
+  await page.getByRole('button',{name:'Открыть меню',exact:true}).click()
+  await page.getByRole('button',{name:'Заявки',exact:true}).click()
+  await page.getByRole('heading',{name:'Заявки',exact:true}).waitFor()
   console.log('IMPORT_BROWSER_SUCCESS_REPEAT_CANCEL_OK')
 }finally{await browser.close()}

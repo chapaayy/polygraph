@@ -15,7 +15,7 @@ type Data={host_guard:Host,registry_status:string,filesystem:FS|null,registry:Re
 type Cleanup={category:string,status:string,count?:number,estimated_allocated?:number,items?:{id:string,state:string,reason:string}[],token:string|null}
 type Recon=Record<string,{status:string,logical?:number,allocated?:number,unknown?:number,missing?:number,changed?:number,unknown_allocated?:number,unexplained?:number,examples?:string[],error?:string}>
 const data=ref<Data|null>(null),reconcile=ref<Recon|null>(null),cleanup=ref<Cleanup|null>(null),cleanupResult=ref<Record<string,unknown>|null>(null)
-const loading=ref(true),busy=ref(false),error=ref(''),notice=ref(''),refreshId=ref(''),policyId=ref(''),selected=ref('uploads'),historyDevice=ref<number|null>(null),historyPeriod=ref<'hourly'|'daily'>('hourly')
+const loading=ref(true),busy=ref(false),error=ref(''),notice=ref(''),policyNotice=ref(''),refreshId=ref(''),policyId=ref(''),selected=ref('uploads'),historyDevice=ref<number|null>(null),historyPeriod=ref<'hourly'|'daily'>('hourly')
 const draft=ref<Policy|null>(null),dirty=ref(false),detailsOpen=ref(true)
 let timer:ReturnType<typeof setTimeout>|null=null,alive=true,fetching=false
 const labels:Record<string,string>={os:'Системный диск',storage:'Диск данных',deployment:'Развёртывание',docker:'Docker',containerd:'containerd',postgres:'PostgreSQL (PGDATA)',caddy:'Caddy / TLS',uploads:'Загрузки',import:'Импорт / staging',exports:'Экспорт',updater:'Обновление',cache:'Кэш',attachments:'Вложения',scheduled:'Плановые резервные копии',pre_update:'Предрелизные копии',logs:'Журналы проекта',system:'Служебные данные',structure:'Структура каталогов',config:'Конфигурация',releases:'Релизы',docker_logs:'Журналы Docker',shared_project:'Общие inode внутри проекта',unknown_storage:'Неизвестные данные',external_hardlinks:'Hardlinks вне границ проекта',unstable:'Изменившиеся inode'}
@@ -71,7 +71,7 @@ async function poll(){
     if(!policyId.value&&c?.policy_id&&c.policy_id!==h.policy_id){policyId.value=c.policy_id;if(c.policy_config)draft.value={...c.policy_config};dirty.value=true}
     if(c?.refresh_id&&(c.refresh_id!==h.refresh_id||h.refresh_state==='running'))refreshId.value=c.refresh_id
     if(historyDevice.value===null)historyDevice.value=v.filesystem?.device??filesystems.value[0]?.fs.device??null
-    if(policyId.value&&h.policy_id===policyId.value){policyId.value='';dirty.value=false;draft.value={...h.policy!};notice.value='Политика хоста применена'}
+    if(policyId.value&&h.policy_id===policyId.value&&h.policy){policyId.value='';dirty.value=false;draft.value={...h.policy!};policyNotice.value='Политика хоста применена'}
     if(refreshId.value&&h.refresh_id===refreshId.value&&['complete','error'].includes(h.refresh_state||'')){
       refreshId.value='';notice.value=h.refresh_state==='complete'?'Независимый замер завершён':'Замер завершён с ошибкой. Проверьте диагностику.'
       try{reconcile.value=await api<Recon>('/reconcile')}catch(e){fail(e)}
@@ -83,8 +83,8 @@ async function refresh(){
   try{const r=await api<{id:string}>('/refresh','POST');refreshId.value=r.id;await poll()}catch(e){fail(e)}finally{busy.value=false}
 }
 async function savePolicy(){
-  if(!draft.value||!host.value?.policy_id)return;busy.value=true;error.value='';notice.value=''
-  try{const r=await api<{id:string,unchanged?:boolean}>('/policy','POST',{config:draft.value,expected:host.value.policy_id,replace_pending:policyFailed.value?policyId.value:null});policyId.value=r.unchanged?'':r.id;if(r.unchanged)dirty.value=false;notice.value=r.unchanged?'Настройки не изменились':'Запрос передан независимому Storage Guard';await poll()}catch(e){fail(e)}finally{busy.value=false}
+  if(!draft.value||!host.value?.policy_id)return;busy.value=true;error.value='';policyNotice.value=''
+  try{const r=await api<{id:string,unchanged?:boolean}>('/policy','POST',{config:draft.value,expected:host.value.policy_id,replace_pending:policyFailed.value?policyId.value:null});policyId.value=r.unchanged?'':r.id;if(r.unchanged)dirty.value=false;policyNotice.value=r.unchanged?'Настройки не изменились':'Запрос передан независимому Storage Guard';await poll()}catch(e){fail(e)}finally{busy.value=false}
 }
 async function previewCleanup(){
   busy.value=true;error.value='';cleanupResult.value=null
@@ -102,7 +102,7 @@ onUnmounted(()=>{alive=false;if(timer)clearTimeout(timer)})
 <template>
   <section class="storage-panel">
     <div class="top"><div><h1>Хранилище</h1><p class="muted">Общий учёт проекта и VPS. Личных дисковых квот нет.</p></div><button class="primary" :disabled="busy||refreshing" @click="refresh">{{refreshing?'Обновление данных…':'Обновить показатели'}}</button></div>
-    <p v-if="loading" role="status">Загрузка показателей…</p><p v-if="error" class="err" role="alert">{{error}}</p><p v-if="notice" role="status">{{notice}}</p>
+    <p v-if="loading" role="status">Загрузка показателей…</p><p v-if="error" class="err" role="alert">{{error}}</p><p v-if="notice" role="status">{{notice}}</p><p v-if="policyNotice" role="status">{{policyNotice}}</p>
     <template v-if="data">
       <p class="guard" :class="{warn:!host?.allowed}"><strong>{{host?.allowed?'Защитный резерв доступен':'Новые тяжёлые записи ограничены'}}</strong> · {{state(host?.status||'unavailable')}} · замер {{date(host?.measured_at)}}. <span v-if="host?.policy_error">Ошибка применения настроек: {{host.policy_error}}</span></p>
       <article v-for="d in filesystems" :key="d.fs.device" class="fs">
