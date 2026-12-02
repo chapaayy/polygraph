@@ -35,16 +35,15 @@ try {
   }
   async function production(){
     await page.getByRole('button',{name:'Заявки',exact:true}).click()
-    await page.getByRole('button',{name:'Подробная таблица',exact:true}).click()
-    await page.locator('#prod-scope option').filter({hasText:'1С'}).waitFor({state:'attached'})
-    await page.locator('#prod-scope').selectOption(scope)
     await page.getByLabel('Поиск продукции').fill('000900001')
     await page.getByRole('button',{name:'Найти',exact:true}).click()
-    await page.locator('.desktop-table').getByRole('button',{name:'000900001',exact:true}).waitFor()
+    await page.locator('.order-summary').first().waitFor()
+    if(await page.locator('.order-summary').first().getAttribute('aria-expanded')!=='true')await page.locator('.order-summary').first().click()
+    await page.locator('.product-card').getByRole('button',{name:/000900001/}).waitFor()
   }
   await production()
   const initial=await position()
-  await page.locator('.desktop-table').getByLabel('Выбрать 000900001',{exact:true}).check()
+  await page.locator('.product-card').getByLabel('Выбрать 000900001',{exact:true}).check()
   await page.getByRole('button',{name:'Назначить план',exact:true}).click()
   const edit=page.locator('dialog[open]')
   await edit.getByLabel('Тип ручного плана').selectOption('date')

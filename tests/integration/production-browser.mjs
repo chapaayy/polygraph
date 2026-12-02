@@ -92,6 +92,8 @@ try{
       assert.notEqual(orderPage.orders[0].order_id,nextOrder.orders[0].order_id)
       await p.locator('.order-summary').first().click()
       await p.locator('.product-card').first().waitFor()
+      await p.locator('.product-name').first().click()
+      await p.locator('.operations .operation').first().waitFor()
       assert.equal(await p.locator('.desktop-table').count(),0)
       await p.getByRole('button',{name:'Подробная таблица',exact:true}).click()
       await p.locator('#prod-scope option').filter({hasText:'Production test'}).waitFor({state:'attached'})

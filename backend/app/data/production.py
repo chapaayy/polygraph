@@ -87,8 +87,10 @@ class ProductionStore:
     def query(self,scope,*,search="",presence="present",plan="all",deadline="all",manager="",client="",
               operation="",status="",sort="plan",direction="asc",group="none",limit=30,offset=0,
               categories=(),category="all",selected=None,new_from=None,new_to=None,plan_from=None,plan_to=None,deadline_from=None,deadline_to=None,
-              connection=None,samples=True,reference_date=None,section="",order="",cards=False):
+              connection=None,samples=True,reference_date=None,section="",order="",cards=False,card_state="all",card_due="all"):
         scope=uuid(scope)
+        if card_state not in ("all","completed","overdue","working","planned","waiting","unknown","incomplete") or card_due not in ("all","today","tomorrow","overdue","none"):
+            raise ValueError("invalid card filters")
         if presence not in ("all","present","absent") or plan not in ("all","today","tomorrow","overdue","none","note","unplanned","planned","agreed","actual") or deadline not in ("all","today","tomorrow","overdue","none"):
             raise ValueError("invalid filters")
         if sort not in dict(COLUMNS) or direction not in ("asc","desc") or group not in GROUPS:raise ValueError("invalid sort/group")
@@ -170,7 +172,7 @@ class ProductionStore:
             current=conn.execute("SELECT c.revision,c.source_at,c.coverage,rc.settings_id::text AS settings_id FROM scope_current c LEFT JOIN scope_rule_current rc ON rc.scope_id=c.scope_id WHERE c.scope_id=%s",(scope,)).fetchone()
             if not conn.execute("SELECT 1 FROM source_scopes WHERE id=%s",(scope,)).fetchone():raise KeyError("scope_not_found")
             if section and current:current["section_revision"]=sections_config(conn)["revision"]
-            if cards:
+            if cards or card_state!="all" or card_due!="all":
                 # Match through the same shared filters, then aggregate the
                 # entire order, independent of product pagination or section.
                 matched="SELECT DISTINCT o.id "+base
@@ -185,8 +187,7 @@ class ProductionStore:
                 template_name="("+observations("min(left(production_value("+value_expr("template")+"),256))")+")"
                 working="EXISTS ("+observations("1","AND ob.source_status='В работе'")+")"
                 waiting="EXISTS ("+observations("1","AND ob.source_status='В работу'")+")"
-                total=conn.execute("SELECT count(*) n FROM ("+matched+") m",args).fetchone()["n"]
-                rows=conn.execute(f"""WITH matched AS ({matched}), facts AS (
+                order_sql=f"""WITH matched AS ({matched}), facts AS (
                     SELECT o.id AS order_id,o.external_key AS order_key,
                     {completion_expr()} AS completion,{due} AS due,
                     coalesce(l.agreed_date,l.plan_date) IS NOT NULL AS planned,
@@ -205,11 +206,27 @@ class ProductionStore:
                       bool_or(completion<>'completed' AND planned) AS planned
                     FROM facts GROUP BY order_id,order_key
                   )
-                  SELECT *,coalesce(open_due,earliest_due) AS due FROM grouped
-                  ORDER BY overdue DESC NULLS LAST,open_due NULLS LAST,order_key,order_id
-                  LIMIT %(limit)s OFFSET %(offset)s""",args).fetchall()
-                return {"scope":scope,"current":current,"total":total,"offset":offset,"limit":limit,
-                        "orders":rows,"rows":[],"columns":[{"key":k,"label":v} for k,v in COLUMNS]}
+                  SELECT *,CASE WHEN completed=products THEN earliest_due ELSE open_due END AS due,
+                    CASE WHEN completed=products THEN 'completed' WHEN overdue THEN 'overdue'
+                         WHEN working THEN 'working' WHEN planned THEN 'planned' WHEN waiting THEN 'waiting'
+                         WHEN unknown>0 THEN 'unknown' ELSE 'incomplete' END AS state FROM grouped"""
+                predicates=[]
+                if card_state!="all":
+                    args["card_state"]=card_state
+                    predicates.append("state=%(card_state)s")
+                if card_due=="none":predicates.append("due IS NULL")
+                elif card_due!="all":
+                    op="<" if card_due=="overdue" else "="
+                    key="today" if card_due=="overdue" else card_due
+                    predicates.append(f"due {op} %({key})s::date")
+                filtered="SELECT * FROM ("+order_sql+") order_facts"+(" WHERE "+" AND ".join(predicates) if predicates else "")
+                if cards:
+                    total=conn.execute("SELECT count(*) n FROM ("+filtered+") m",args).fetchone()["n"]
+                    rows=conn.execute(filtered+""" ORDER BY overdue DESC NULLS LAST,due NULLS LAST,order_key,order_id
+                        LIMIT %(limit)s OFFSET %(offset)s""",args).fetchall()
+                    return {"scope":scope,"current":current,"total":total,"offset":offset,"limit":limit,
+                            "orders":rows,"rows":[],"columns":[{"key":k,"label":v} for k,v in COLUMNS]}
+                base+=" AND o.id IN (SELECT order_id FROM ("+filtered+") selected_orders)"
             total=conn.execute("SELECT count(*) n "+base,args).fetchone()["n"]
             rows=conn.execute(f"""SELECT st.product_id,st.last_projection_id,st.presence,st.first_seen,st.last_seen,
               p.external_key AS number,o.external_key AS order_key,coalesce(l.revision,0) local_revision,

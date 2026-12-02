@@ -26,7 +26,7 @@ EXTRA={"manual_status":"Ручной статус","assignment":"Ответст�
        "completion":"Выполнение (предварительно)"}
 FIELDS=dict(COLUMNS)|EXTRA
 FILTERS={"search","presence","plan","deadline","manager","client","operation","status","sort","direction","group","category",
-         "new_from","new_to","plan_from","plan_to","deadline_from","deadline_to","section","order"}
+         "new_from","new_to","plan_from","plan_to","deadline_from","deadline_to","section","order","card_state","card_due"}
 FORMATS=("auto","text","date","number")
 UNITS=("product","order","observation")
 

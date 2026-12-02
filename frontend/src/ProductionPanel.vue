@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import {ref,computed,onMounted} from 'vue'
 import ExportPanel from './ExportPanel.vue'
+import OrderOperations from './OrderOperations.vue'
 const props=defineProps<{canPlan:boolean,canExport:boolean,isAdmin:boolean,mode?:'orders'|'planning'|'export'}>()
 type Column={key:string,label:string,width:number,visible:boolean}
 type Scope={scope_id:string,name:string,scope_key:string,revision:number|null,source_at:string|null}
 type Row={product_id:string,last_projection_id:string,number:string,order_key:string,presence:string,plan_kind:string,plan_date:string|null,plan_note:string|null,agreed_date:string|null,actual_date:string|null,completion:string,is_new:boolean,overdue:boolean|null,priority:number|null,first_seen:string,last_seen:string,local_revision:number,observed_source_at:string,observed_coverage:string,fields:Record<string,string[]>,operation_count:number,sample_count:number,group_key:string|null}
-type OrderCard={order_id:string,order_key:string,products:number,completed:number,unknown:number,due:string|null,client:string|null,template:string|null,overdue:boolean|null,working:boolean,waiting:boolean,planned:boolean}
+type OrderCard={order_id:string,order_key:string,products:number,completed:number,unknown:number,due:string|null,client:string|null,template:string|null,overdue:boolean|null,working:boolean,waiting:boolean,planned:boolean,state:string}
 type Result={total:number,rows:Row[],orders?:OrderCard[],columns:{key:string,label:string}[],current:{revision:number,source_at:string,coverage:string}|null}
 type Preferences={revision:number,settings:{columns:{key:string,width:number,visible:boolean}[],sort:string,direction:string,group:string,scope:string|null}|null}
 type Cell={kind:string,value?:unknown,expression?:string,cached?:Cell,number_format?:string,excel_serial?:string}
@@ -20,11 +21,11 @@ const cards=ref<OrderCard[]>([]),expanded=ref<Record<string,boolean>>({}),childr
 const sections=ref<Section[]>([]),section=ref(''),order=ref(''),collapsedOrders=ref<Record<string,boolean>>({})
 const scope=ref(''),scopes=ref<Scope[]>([]), rows=ref<Row[]>([]), columns=ref<Column[]>([]), total=ref(0),offset=ref(0),limit=ref(30)
 const search=ref(''),presence=ref('present'),plan=ref(props.mode==='planning'?'unplanned':'all'),deadline=ref('all'),manager=ref(''),client=ref(''),operation=ref(''),status=ref('')
-const category=ref('all')
+const category=ref('all'),cardStatus=ref('all'),cardDue=ref('all')
 const sort=ref('plan'),direction=ref('asc'),group=ref(props.mode==='orders'?'order':'none'),revision=ref(0),saved=ref<Preferences['settings']>(null)
 const exportOpen=ref(false)
 const exportMode=ref<'view'|'selected'|'custom'>('view')
-const exportFilters=computed(()=>({search:search.value,presence:presence.value,plan:plan.value,deadline:deadline.value,manager:manager.value,client:client.value,operation:operation.value,status:status.value,category:category.value,section:section.value,order:order.value,sort:sort.value,direction:direction.value,group:group.value}))
+const exportFilters=computed(()=>({search:search.value,presence:presence.value,plan:plan.value,deadline:deadline.value,manager:manager.value,client:client.value,operation:operation.value,status:status.value,category:category.value,section:section.value,order:order.value,sort:sort.value,direction:direction.value,group:group.value,...(cardsMode.value?{card_state:cardStatus.value,card_due:cardDue.value}:{})}))
 function openExport(mode:'view'|'selected'|'custom'){exportMode.value=mode;exportOpen.value=true}
 const initializing=ref(true)
 const current=ref<Result['current']>(null),loading=ref(false),error=ref(''),notice=ref(''),settingsOpen=ref(false)
@@ -60,7 +61,7 @@ async function load(reset=false){
   if(!scope.value){rows.value=[];cards.value=[];total.value=0;current.value=null;return}
   const seq=++requestGeneration;loading.value=true;error.value=''
   try{
-    const q=new URLSearchParams({scope:scope.value,search:search.value,presence:presence.value,plan:plan.value,deadline:deadline.value,manager:manager.value,client:client.value,operation:operation.value,status:status.value,category:category.value,section:section.value,order:order.value,sort:sort.value,direction:direction.value,group:group.value,limit:String(limit.value),offset:String(offset.value)})
+    const q=new URLSearchParams({scope:scope.value,search:search.value,presence:presence.value,plan:plan.value,deadline:deadline.value,manager:manager.value,client:client.value,operation:operation.value,status:status.value,category:category.value,section:section.value,order:order.value,sort:sort.value,direction:direction.value,group:group.value,limit:String(limit.value),offset:String(offset.value),card_state:cardsMode.value?cardStatus.value:'all',card_due:cardsMode.value?cardDue.value:'all'})
     const r=await api<Result>((cardsMode.value?'/production/orders?':'/production?')+q)
     if(seq!==requestGeneration)return
     rows.value=r.rows;cards.value=r.orders||[];total.value=r.total;current.value=r.current;mergeColumns(r.columns)
@@ -90,14 +91,8 @@ function cellValue(r:Row,k:string):string{
   return values.length?values.map(v=>['source_date','deadline','production_since'].includes(k)?dateDisplay(v):v).join(' · '):'—'
 }
 function groupLabel(r:Row){if(!r.group_key)return 'Без значения';if(group.value==='presence')return r.group_key==='absent'?'Нет в полной выгрузке':'В выгрузке';if(group.value==='plan'||group.value==='deadline')return dateDisplay(r.group_key);return r.group_key}
-function cardState(c:OrderCard){
-  if(c.completed===c.products)return {kind:'completed',label:'Выполнено'}
-  if(c.overdue)return {kind:'overdue',label:'Просрочено'}
-  if(c.working)return {kind:'working',label:'В работе'}
-  if(c.planned)return {kind:'planned',label:'Запланировано'}
-  if(c.waiting)return {kind:'waiting',label:'Ожидает выполнения'}
-  return {kind:'waiting',label:c.unknown?'Требует уточнения':'Невыполнено'}
-}
+const cardLabels:Record<string,string>={completed:'Выполнено',overdue:'Просрочено',working:'В работе',planned:'Запланировано',waiting:'Ожидает выполнения',unknown:'Требует уточнения',incomplete:'Невыполнено'}
+function cardState(c:OrderCard){return {kind:c.state,label:cardLabels[c.state]||'Требует уточнения'}}
 function productDue(r:Row){return r.agreed_date||r.plan_date||(r.fields.deadline||[]).filter(v=>/^\d{4}-\d{2}-\d{2}/.test(v)).sort()[0]?.slice(0,10)||null}
 async function loadProducts(c:OrderCard,more=false){
   const key=c.order_id,gen=requestGeneration,source=scope.value
@@ -114,7 +109,7 @@ async function loadProducts(c:OrderCard,more=false){
   }catch(e){if(gen===requestGeneration)children.value[key]={rows:old?.rows||[],total:c.products,busy:false,error:e instanceof Error?e.message:'Не удалось загрузить продукцию'}}
 }
 function toggleCard(c:OrderCard){expanded.value[c.order_id]=!expanded.value[c.order_id];if(expanded.value[c.order_id]&&!children.value[c.order_id])void loadProducts(c)}
-function switchTable(){tableMode.value=!tableMode.value;group.value=tableMode.value?(saved.value?.group||'order'):'order';settingsOpen.value=false;void load(true)}
+function switchTable(){tableMode.value=!tableMode.value;group.value=tableMode.value?(saved.value?.group||'order'):'order';settingsOpen.value=false;category.value='all';presence.value='present';plan.value='all';deadline.value='all';manager.value='';client.value='';operation.value='';status.value='';order.value='';cardStatus.value='all';cardDue.value='all';void load(true)}
 function sortBy(k:string){if(sort.value===k)direction.value=direction.value==='asc'?'desc':'asc';else{sort.value=k;direction.value='asc'}void load(true)}
 function toggle(r:Row){if(Object.hasOwn(selected.value,r.product_id)){delete selected.value[r.product_id];return}if(selectionCount.value>=100){notice.value='Можно выбрать не более 100 позиций';return}selected.value[r.product_id]=r.local_revision}
 function toggleAll(){if(allSelected.value){for(const r of rows.value)delete selected.value[r.product_id]}else for(const r of rows.value)if(!Object.hasOwn(selected.value,r.product_id)&&selectionCount.value<100)selected.value[r.product_id]=r.local_revision}
@@ -176,8 +171,8 @@ onMounted(init)
       <label v-if="scopes.length>1">Источник<select v-model="scope" aria-label="Источник" @change="load(true)"><option v-for="s in scopes" :key="s.scope_id" :value="s.scope_id">{{s.name}} — {{s.scope_key}}</option></select></label>
       <input v-model="search" aria-label="Поиск продукции" placeholder="Номер, заявка, клиент, продукция…" maxlength="200">
       <button type="submit">Найти</button>
-      <label>Состояние<select v-model="category" aria-label="Состояние выполнения" @change="load(true)"><option value="all">Все</option><option value="new">Новые</option><option value="completed">Выполнено</option><option value="incomplete">Невыполнено</option><option value="unknown">Требует уточнения</option></select></label>
-      <label>Срок<select v-model="plan" aria-label="Фильтр ручного плана" @change="load(true)"><option value="all">Все</option><option value="today">Сегодня</option><option value="tomorrow">Завтра</option><option value="overdue">Просрочено</option><option value="unplanned">Не назначен</option></select></label>
+      <label>Состояние<select v-model="cardStatus" aria-label="Состояние выполнения" @change="load(true)"><option value="all">Все</option><option v-for="(label,key) in cardLabels" :key="key" :value="key">{{label}}</option></select></label>
+      <label>Срок<select v-model="cardDue" aria-label="Срок сдачи" @change="load(true)"><option v-for="d in dateOptions" :key="d[0]" :value="d[0]">{{d[1]}}</option></select></label>
       <button v-if="props.canExport" type="button" :disabled="!scope||initializing" @click="openExport('view')">Экспорт Excel</button>
       <button type="button" class="ghost" @click="load()">Обновить</button>
     </form>
@@ -209,7 +204,7 @@ onMounted(init)
         <button class="order-summary" :aria-expanded="!!expanded[c.order_id]" :aria-label="'Заявка '+c.order_key" @click="toggleCard(c)">
           <span class="order-ident"><strong>{{c.order_key}}</strong><span>{{c.client||c.template||'Без названия'}}</span><small>{{c.products}} поз. <template v-if="!c.unknown"> · выполнено {{c.completed}} из {{c.products}}</template></small></span>
           <span class="order-date"><small>Ближайший срок</small><strong>{{dateDisplay(c.due)}}</strong></span>
-          <span class="order-state">{{cardState(c).label}}</span><span class="chevron" aria-hidden="true">{{expanded[c.order_id]?'⌃':'⌄'}}</span>
+          <span class="order-state">{{cardState(c).label}}<small v-if="c.overdue&&c.unknown"> · выполнение не подтверждено</small></span><span class="chevron" aria-hidden="true">{{expanded[c.order_id]?'⌃':'⌄'}}</span>
         </button>
         <div v-if="expanded[c.order_id]" class="order-content">
           <div class="order-actions"><span class="muted">Продукция заявки</span><button v-if="props.canPlan" class="small" @click="selectOrder(c.order_key)">Назначить всей заявке</button></div>
@@ -223,7 +218,7 @@ onMounted(init)
               <button v-if="props.canPlan" class="small" @click="openPlan(r)">Срок</button>
             </div>
             <div v-if="openProducts[r.product_id]" class="product-details">
-              <div><small>Операции</small><p>{{cellValue(r,'operation')}} · {{r.operation_count}} наблюд.</p></div>
+              <OrderOperations :key="r.product_id+':'+r.last_projection_id" :scope="scope" :product="r.product_id" :projection="r.last_projection_id"/>
               <div class="dates"><span>Исходный: {{cellValue(r,'deadline')}}</span><span>Предварительный: {{cellValue(r,'plan')}}</span><span>Согласованный: {{cellValue(r,'agreed_date')}}</span><span>Фактический: {{cellValue(r,'actual_date')}}</span></div>
               <button class="small" @click="openDetail(r)">Операции и история</button>
             </div>

@@ -80,19 +80,19 @@ def router(can_read,can_plan,admin,same_origin,storage):
     def production(request:Request,scope:UUID,search:str=Query("",max_length=200),presence:str="present",
                    plan:str="all",deadline:str="all",category:str="all",manager:str=Query("",max_length=200),client:str=Query("",max_length=200),
                    operation:str=Query("",max_length=200),status:str=Query("",max_length=200),section:str=Query("",max_length=64),order:str=Query("",max_length=300),sort:str="plan",
-                   direction:str="asc",group:str="none",limit:int=Query(30,ge=1,le=50),offset:int=Query(0,ge=0,le=100000)):
+                   direction:str="asc",group:str="none",card_state:str="all",card_due:str="all",limit:int=Query(30,ge=1,le=50),offset:int=Query(0,ge=0,le=100000)):
         can_read(request)
         with errors():return ProductionStore(storage()).query(scope,search=search,presence=presence,plan=plan,
                     deadline=deadline,category=category,manager=manager,client=client,operation=operation,status=status,
-                    sort=sort,direction=direction,group=group,limit=limit,offset=offset,section=section,order=order)
+                    sort=sort,direction=direction,group=group,limit=limit,offset=offset,section=section,order=order,card_state=card_state,card_due=card_due)
 
     @api.get("/production/orders")
     def orders(request:Request,scope:UUID,search:str=Query("",max_length=200),
-               category:str="all",plan:str="all",deadline:str="all",section:str=Query("",max_length=64),
+               category:str="all",plan:str="all",deadline:str="all",section:str=Query("",max_length=64),card_state:str="all",card_due:str="all",
                limit:int=Query(30,ge=1,le=50),offset:int=Query(0,ge=0,le=100000)):
         can_read(request)
         with errors():return ProductionStore(storage()).query(scope,search=search,category=category,
-                    plan=plan,deadline=deadline,section=section,limit=limit,offset=offset,cards=True)
+                    plan=plan,deadline=deadline,section=section,limit=limit,offset=offset,cards=True,card_state=card_state,card_due=card_due)
 
     @api.get("/production/{product}/observations")
     def observations(product:UUID,scope:UUID,request:Request,projection:UUID|None=None,
