@@ -59,7 +59,7 @@ class SyncStore:
             raise ValueError("source scope mismatch")
         return conn.execute("SELECT * FROM scope_current WHERE scope_id=%s",(scope,)).fetchone()
 
-    def _preview(self,conn,parsed,meta,normalized):
+    def _preview(self,conn,parsed,meta,normalized,auto=False):
         source,scope,at,version,coverage,filename,actor=meta
         current=self._read_current(conn,source,scope)
         errors=list(normalized["errors"])
@@ -90,14 +90,17 @@ class SyncStore:
         status="apply"
         if current:
             if at<current["source_at"]: status="older"
-            elif at==current["source_at"]:
+            elif at==current["source_at"] or (auto and at.astimezone(ZoneInfo("Europe/Samara")).date()==current["source_at"].astimezone(ZoneInfo("Europe/Samara")).date()):
                 h=conn.execute("""SELECT s.composition_id,ss.layout FROM source_snapshots s
                       JOIN source_schemas ss ON ss.id=s.schema_id WHERE s.id=%s""",(current["snapshot_id"],)).fetchone()
                 raw=conn.execute("""SELECT m.sheet_no,m.row_no,v.cells FROM snapshot_membership m
                      JOIN source_row_versions v ON v.id=m.row_version_id WHERE m.composition_id=%s
                      ORDER BY m.sheet_no,m.row_no""",(h["composition_id"],)).fetchall()
                 same=raw_multiset(h["layout"],[(r["sheet_no"],r["row_no"],r["cells"]) for r in raw])==raw_multiset(parsed.schema,parsed.rows)
-                status="noop" if same and version==current["source_version"] and coverage==current["coverage"] else "version_conflict"
+                if same and version==current["source_version"] and coverage==current["coverage"]:
+                    status="noop"
+                elif at==current["source_at"]:
+                    status="version_conflict"
 
         # Retrieve actual old observations for matched products, not a hash-only comparison.
         ids=[r["product_id"] for k,r in old.items() if k in products]
@@ -162,24 +165,30 @@ class SyncStore:
         token=digest(canonical({"file":parsed.file_digest,"layout":parsed.schema,"rows":parsed.rows,
             "source":str(source),"scope":str(scope),"at":at.isoformat(),"version":version,"coverage":coverage,
             "filename":filename,"actor":actor,"rule":rule_for(active(conn,scope)),"revision":revision,"local":local_revisions}))
-        summary={"token":token,"revision":revision,"status":status,"errors":errors,"counts":{k:len(v) for k,v in diff.items()},
+        order_keys={p["order"] for p in products.values()}
+        existing_orders={r["external_key"] for r in conn.execute(
+            "SELECT external_key FROM orders WHERE source_id=%s AND external_key=ANY(%s)",(source,list(order_keys)))}
+        changed_orders={products[k]["order"] for k in diff["new"]+diff["changed"]+diff["returned"]}&existing_orders
+        new_orders=order_keys-existing_orders
+        order_counts={"new":len(new_orders),"changed":len(changed_orders),"unchanged":len(order_keys-new_orders-changed_orders)}
+        summary={"order_counts":order_counts,"token":token,"revision":revision,"status":status,"errors":errors,"counts":{k:len(v) for k,v in diff.items()},
                  "rows":len(parsed.rows),"observations":len(normalized["mappings"]),
                  "products":len(products),"orders":len({p["order"] for p in products.values()}),
                  "potential_duplicate_rows":normalized["potential_duplicate_rows"],
                  "requires_shrink_confirmation":shrink,"plans":plans,"changes":changes,"details":details,"diff":diff}
         return summary,current,old,global_ids
 
-    def preview(self,parsed,*,source,scope,source_at,coverage,filename,actor,source_version=None):
+    def preview(self,parsed,*,source,scope,source_at,coverage,filename,actor,source_version=None,auto=False):
         meta=metadata(source,scope,source_at,source_version,coverage,filename,actor,parsed)
         prepare(parsed.schema,parsed.rows)
         normalized=normalize(parsed,meta[2].astimezone(ZoneInfo("Europe/Samara")).date())
         with psycopg.connect(self.manager.dsn,connect_timeout=5,row_factory=dict_row,
              options="-c statement_timeout=15000") as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            return self._preview(conn,parsed,meta,normalized)[0]
+            return self._preview(conn,parsed,meta,normalized,auto=auto)[0]
 
     def apply(self,parsed,*,source,scope,source_at,coverage,filename,actor,attempt,token,
-              source_version=None,allow_shrink=False,plan_choices=None):
+              source_version=None,allow_shrink=False,plan_choices=None,auto=False):
         meta=metadata(source,scope,source_at,source_version,coverage,filename,actor,parsed)
         source,scope,at,version,coverage,filename,actor=meta
         attempt=uuid(attempt);checksum(token)
@@ -204,7 +213,7 @@ class SyncStore:
             if receipt:
                 if receipt["request_digest"]!=request_digest: raise ImportConflict("attempt_conflict")
                 return {k:receipt[k] for k in ("outcome","snapshot_id","projection_id","revision")}
-            view,current,old,global_ids=self._preview(conn,parsed,meta,normalized)
+            view,current,old,global_ids=self._preview(conn,parsed,meta,normalized,auto=auto)
             if view["token"]!=token: raise StalePreview("preview_changed")
             if view["errors"]: raise ImportConflict("critical_mapping_conflict")
             if view["status"] in ("older","version_conflict"): raise ImportConflict(view["status"])
@@ -215,7 +224,7 @@ class SyncStore:
             else:
                 initial={}
                 for key,info in view["plans"].items():
-                    if not info["initial"]: continue
+                    if auto or not info["initial"]: continue
                     proposal=info["proposal"]
                     kind=proposal["kind"]
                     if kind=="proposal":

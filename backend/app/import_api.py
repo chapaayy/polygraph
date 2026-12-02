@@ -1,6 +1,7 @@
 """Authenticated raw-body import endpoints; no multipart spool or file paths."""
 from contextlib import contextmanager,asynccontextmanager
-from datetime import datetime
+from datetime import datetime,date
+from zoneinfo import ZoneInfo
 import errno
 from uuid import UUID
 import anyio
@@ -89,9 +90,21 @@ def router(admin,same_origin,storage):
         with errors(): return Jobs(storage()).list(limit,offset)
 
     @api.post("/upload",status_code=202)
-    async def upload(request:Request,source:UUID,scope:UUID,filename:str=Query(min_length=1,max_length=255),
-                     source_at:datetime=Query(),coverage:str=Query(),source_version:str|None=Query(None,max_length=200)):
+    async def upload(request:Request,filename:str=Query(min_length=1,max_length=255),
+                     source:UUID|None=None,scope:UUID|None=None,source_at:datetime|None=None,
+                     coverage:str=Query("unknown"),source_version:str|None=Query(None,max_length=200),
+                     order_name:str|None=Query(None,min_length=1,max_length=200),order_date:date|None=None):
         user=auth(request,True)
+        if order_name is not None or order_date is not None:
+            if not order_name or not order_name.strip() or order_date is None or source is not None or scope is not None or source_at is not None or source_version is not None or coverage!="unknown":
+                raise HTTPException(422,"invalid_import_parameters")
+            order_name=order_name.strip()
+            # Date of the narjad is retained in Samara local time; within one
+            # date a fresh submission has a later source timestamp.
+            now=datetime.now(ZoneInfo("Europe/Samara"))
+            source_at=datetime.combine(order_date,now.timetz())
+        elif source is None or scope is None or source_at is None:
+            raise HTTPException(422,"invalid_import_parameters")
         if request.headers.get("content-encoding","identity")!="identity":
             raise HTTPException(415,"unsupported_content_encoding")
         if request.headers.get("content-type","").split(";")[0] not in (
@@ -104,7 +117,7 @@ def router(admin,same_origin,storage):
         total=0
         with errors():
             async with thread_context(jobs.upload(source=source,scope=scope,actor=user["actor"],filename=filename,
-                         source_at=source_at,coverage=coverage,source_version=source_version,maximum=maximum)) as (oid,writer):
+                         source_at=source_at,coverage=coverage,source_version=source_version,maximum=maximum,order_name=order_name)) as (oid,writer):
                 with anyio.fail_after(120):
                     async for part in request.stream():
                         total+=len(part)

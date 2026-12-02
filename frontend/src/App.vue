@@ -21,7 +21,7 @@ const tab=ref('production'),drawer=ref(false)
 const {theme,collapsed}=useAppearance()
 watch(session,value=>{if(!value)drawer.value=false})
 const adminTabs=[['accounts','Сотрудники'],['system','Хранилище'],['backup','Резервные копии'],['updates','Обновления']]
-const settingsTabs=[['rules','Правила обработки'],['sources','Источники выгрузок'],['sections','Производственные участки']]
+const settingsTabs=[['rules','Правила обработки'],['sections','Производственные участки']]
 const nav=[{id:'production',label:'Заявки',icon:'photos',permission:''},{id:'planning',label:'Планирование',icon:'queue',permission:''},{id:'import',label:'Импорт',icon:'references',permission:'import'},{id:'export',label:'Экспорт',icon:'results',permission:'export'},{id:'rules',label:'Настройки',icon:'settings',permission:'admin'},{id:'accounts',label:'Администрирование',icon:'users',permission:'admin'}] as const
 const inAdmin=computed(()=>adminTabs.some(([id])=>id===tab.value))
 const inSettings=computed(()=>settingsTabs.some(([id])=>id===tab.value))
@@ -90,8 +90,7 @@ onMounted(check)
           <nav v-if="inAdmin&&permits('admin')" class="subtabs" aria-label="Администрирование"><button v-for="[id,label] in adminTabs" :key="id" :aria-pressed="tab===id" @click="switchTab(id)">{{label}}</button></nav>
           <nav v-if="inSettings&&permits('admin')" class="subtabs" aria-label="Настройки"><button v-for="[id,label] in settingsTabs" :key="id" :aria-pressed="tab===id" @click="switchTab(id)">{{label}}</button></nav>
           <ProductionPanel v-if="['production','planning','export'].includes(tab)" :key="tab" :mode="tab==='planning'?'planning':tab==='export'?'export':'orders'" :can-plan="permits('plan')" :can-export="permits('export')" :is-admin="permits('admin')"/>
-          <ImportPanel v-else-if="tab==='import'&&permits('import')" :actor="session.actor" :can-manage-sources="permits('admin')" @navigate="switchTab"/>
-          <ImportPanel v-else-if="tab==='sources'&&permits('admin')" :actor="session.actor" :can-manage-sources="true" sources-only/>
+          <ImportPanel v-else-if="tab==='import'&&permits('import')" :actor="session.actor" :is-admin="permits('admin')" @navigate="switchTab"/>
           <AccountsPanel v-else-if="tab==='accounts'&&permits('admin')"/>
           <RulesPanel v-else-if="tab==='rules'&&permits('admin')"/>
           <SectionsPanel v-else-if="tab==='sections'&&permits('admin')"/>

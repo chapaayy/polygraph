@@ -62,7 +62,7 @@ class Jobs:
     def list(self,limit=50,offset=0):
         with self.connect() as conn:
             return conn.execute("""SELECT j.id,j.filename,j.source_id,j.scope_id,j.source_at,j.source_version,j.coverage,
-                j.actor,j.state,j.error_code,j.cleanup_pending,j.created_at,j.updated_at,j.file_digest,j.summary,
+                j.order_name,j.actor,j.state,j.error_code,j.cleanup_pending,j.created_at,j.updated_at,j.file_digest,j.summary,
                 r.snapshot_id,r.revision,r.outcome
                 FROM import_jobs j LEFT JOIN import_receipts r ON r.attempt_id=j.id
                 ORDER BY j.created_at DESC,j.id DESC LIMIT %s OFFSET %s""",(limit,offset)).fetchall()
@@ -74,8 +74,13 @@ class Jobs:
             source_version=row["source_version"],coverage=row["coverage"],filename=row["filename"],actor=row["actor"])
 
     @contextmanager
-    def upload(self,*,source,scope,actor,filename,source_at,coverage,maximum,source_version=None):
-        source,scope=uuid(source),uuid(scope)
+    def upload(self,*,source,scope,actor,filename,source_at,coverage,maximum,source_version=None,order_name=None):
+        if order_name is None:
+            source,scope=uuid(source),uuid(scope)
+        else:
+            text(order_name,200,empty=False)
+            if source is not None or scope is not None or coverage!='unknown' or source_version is not None:
+                raise JobError('invalid_import_parameters')
         text(actor,200,empty=False);text(filename,255,empty=False)
         if "/" in filename or "\\" in filename: raise JobError("invalid_filename")
         if not isinstance(source_at,datetime) or source_at.utcoffset() is None: raise JobError("source_time_required")
@@ -89,9 +94,25 @@ class Jobs:
                 if n>=MAX_ACTIVE: raise Busy("queue_full")
                 recent=conn.execute("SELECT count(*) n FROM import_jobs WHERE created_at>=now()-interval '1 minute'").fetchone()["n"]
                 if recent>=30: raise Busy("import_rate_limit")
-                conn.execute("""INSERT INTO import_jobs(id,source_id,scope_id,actor,filename,source_at,source_version,coverage,state)
-                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'uploading')""",
-                   (oid,source,scope,actor,filename,source_at,source_version,coverage))
+                if order_name is not None:
+                    # Same admitted write transaction serializes first-use source creation.
+                    # Never create a parallel identity namespace if one already exists.
+                    scopes=conn.execute("""SELECT sc.source_id,sc.id AS scope_id,
+                        EXISTS(SELECT 1 FROM scope_current c WHERE c.scope_id=sc.id) AS used
+                        FROM source_scopes sc ORDER BY sc.id LIMIT 501""").fetchall()
+                    if len(scopes)>500: raise JobError("ambiguous_import_source")
+                    used=[s for s in scopes if s["used"]]
+                    candidates=used or scopes
+                    if len(candidates)>1: raise JobError("ambiguous_import_source")
+                    if candidates:
+                        source,scope=candidates[0]["source_id"],candidates[0]["scope_id"]
+                    else:
+                        source,scope=uuid4(),uuid4()
+                        conn.execute("INSERT INTO sources(id,name) VALUES(%s,'1С')",(source,))
+                        conn.execute("INSERT INTO source_scopes(id,source_id,scope_key) VALUES(%s,%s,'Основная выгрузка')",(scope,source))
+                conn.execute("""INSERT INTO import_jobs(id,source_id,scope_id,actor,filename,source_at,source_version,coverage,state,order_name)
+                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'uploading',%s)""",
+                   (oid,source,scope,actor,filename,source_at,source_version,coverage,order_name))
             try:
                 with self.manager.open_temp("uploads",oid,maximum) as writer:
                     yield oid,writer
@@ -203,11 +224,23 @@ class Jobs:
                 parsed=self.read(row)
                 if row["state"]=="queued":
                     # Validate actual content and mapping before announcing preview.
-                    view=self.sync.preview(parsed,**self.meta(row))
-                    summary={k:view[k] for k in ("rows","orders","products","observations","potential_duplicate_rows","counts","status")}
-                    with admitted(self.manager,2048,1) as (conn,check):
-                        conn.execute("""UPDATE import_jobs SET state='preview',file_digest=%s,summary=%s,attempts=0,
-                            updated_at=now(),expires_at=now()+interval '1 hour' WHERE id=%s""",(parsed.file_digest,Jsonb(summary),oid))
+                    auto=row["order_name"] is not None
+                    view=self.sync.preview(parsed,**self.meta(row),auto=auto)
+                    summary={k:view[k] for k in ("rows","orders","products","observations","potential_duplicate_rows","counts","status","order_counts")}
+                    if auto:
+                        # Keep durable summary before committing. A receipt remains
+                        # authoritative after a crash between apply and cleanup.
+                        with admitted(self.manager,4096,1) as (conn,check):
+                            conn.execute("""UPDATE import_jobs SET file_digest=%s,summary=%s,
+                                updated_at=now() WHERE id=%s""",(parsed.file_digest,Jsonb(summary),oid))
+                        if view["errors"]: raise ImportConflict("critical_mapping_conflict")
+                        if view["status"] not in ("apply","noop"): raise ImportConflict(view["status"])
+                        result=self.sync.apply(parsed,**self.meta(row),attempt=oid,token=view["token"],auto=True)
+                        self.terminal(oid,result["outcome"])
+                    else:
+                        with admitted(self.manager,4096,1) as (conn,check):
+                            conn.execute("""UPDATE import_jobs SET state='preview',file_digest=%s,summary=%s,attempts=0,
+                                updated_at=now(),expires_at=now()+interval '1 hour' WHERE id=%s""",(parsed.file_digest,Jsonb(summary),oid))
                     return
                 with self.connect() as conn:
                     confirmation=conn.execute("SELECT * FROM import_confirmations WHERE job_id=%s",(oid,)).fetchone()
@@ -217,7 +250,10 @@ class Jobs:
                         allow_shrink=confirmation["allow_shrink"],plan_choices=confirmation["choices"])
                 self.terminal(oid,result["outcome"])
             except StalePreview:
-                # No commit; user must see and confirm a fresh preview.
+                # Re-evaluate automatic imports with the same bounded retry limit.
+                # Legacy manually confirmed jobs still require a fresh confirmation.
+                if row["order_name"] is not None:
+                    return
                 with self.manager.transaction() as conn:
                     conn.execute("DELETE FROM import_confirmations WHERE job_id=%s",(oid,))
                     conn.execute("""UPDATE import_jobs SET state='preview',attempts=0,error_code='preview_changed',
