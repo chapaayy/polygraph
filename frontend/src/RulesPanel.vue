@@ -97,5 +97,7 @@ onUnmounted(()=>abort?.abort())
   </section>
 </template>
 <style scoped>
-.rules{max-width:1100px}.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}.toolbar select{max-width:min(420px,90vw)}dl{display:grid;grid-template-columns:minmax(135px,240px) minmax(0,1fr);gap:5px 12px;background:white;border:1px solid #d5d9de;padding:10px;font-size:13px}dt{font-weight:600}dd{margin:0;overflow-wrap:anywhere}.table-wrap{overflow:auto}table{border-collapse:collapse;background:white;width:100%;font-size:13px}td,th{padding:7px;text-align:left;border-bottom:1px solid #ddd}th{background:#edf0f3}.result{border:1px solid #d5d9de;background:white;padding:10px}details{margin:8px 0}
+.rules{max-width:1100px}.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}.toolbar select{max-width:min(420px,90vw)}dl{display:grid;grid-template-columns:minmax(135px,240px) minmax(0,1fr);gap:5px 12px;background:var(--panel);border:1px solid var(--border);padding:10px;font-size:13px}dt{font-weight:600}dd{margin:0;overflow-wrap:anywhere}.table-wrap{overflow:auto}table{border-collapse:collapse;background:var(--panel);width:100%;font-size:13px}td,th{padding:7px;text-align:left;border-bottom:1px solid var(--border-subtle)}th{background:var(--panel-alt)}.result{border:1px solid var(--border);background:var(--panel);padding:10px}details{margin:8px 0}
+
+dl,.result,.table-wrap{border-radius:var(--radius)}.table-wrap{border:1px solid var(--border)}
 </style>

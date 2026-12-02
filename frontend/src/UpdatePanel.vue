@@ -59,5 +59,7 @@ onMounted(poll);onUnmounted(()=>{alive=false;if(timer)clearTimeout(timer)})
   </section>
 </template>
 <style scoped>
-.updates{max-width:1100px;margin:auto}.top,.install{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;padding:12px;background:white;border:1px solid #d5d9de}.facts dt{color:#67717b;font-size:12px}.facts dd{margin:4px 0;font-weight:600}.phase,.install{padding:10px 12px;border:1px solid #d5d9de;background:white}.table-wrap{overflow:auto;background:white;border:1px solid #d5d9de}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:9px;border-bottom:1px solid #e4e6e9;white-space:nowrap}th{background:#f0f2f5}
+.updates{max-width:1100px;margin:auto}.top,.install{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;padding:12px;background:var(--panel);border:1px solid var(--border)}.facts dt{color:var(--muted);font-size:12px}.facts dd{margin:4px 0;font-weight:600}.phase,.install{padding:10px 12px;border:1px solid var(--border);background:var(--panel)}.table-wrap{overflow:auto;background:var(--panel);border:1px solid var(--border)}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:9px;border-bottom:1px solid var(--border-subtle);white-space:nowrap}th{background:var(--panel-alt)}
+
+.facts,.phase,.install,.table-wrap{border-radius:var(--radius)}
 </style>

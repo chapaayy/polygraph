@@ -56,5 +56,7 @@ onMounted(poll);onUnmounted(()=>{alive=false;if(timer)clearTimeout(timer)})
   </section>
 </template>
 <style scoped>
-.backup{max-width:1200px;margin:auto}.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.table-wrap{overflow:auto;background:white;border:1px solid #d5d9de}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:9px;border-bottom:1px solid #e4e6e9;white-space:nowrap}th{background:#f0f2f5}small{display:block;color:#67717b}fieldset{display:flex;gap:14px;align-items:center;flex-wrap:wrap;border:1px solid #d5d9de;background:white;padding:12px}input[type=number]{width:75px}code{overflow-wrap:anywhere;white-space:normal}
+.backup{max-width:1200px;margin:auto}.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.table-wrap{overflow:auto;background:var(--panel);border:1px solid var(--border)}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:9px;border-bottom:1px solid var(--border-subtle);white-space:nowrap}th{background:var(--panel-alt)}small{display:block;color:var(--muted)}fieldset{display:flex;gap:14px;align-items:center;flex-wrap:wrap;border:1px solid var(--border);background:var(--panel);padding:12px}input[type=number]{width:75px}code{overflow-wrap:anywhere;white-space:normal}
+
+.table-wrap,fieldset{border-radius:var(--radius)}
 </style>

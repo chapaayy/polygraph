@@ -28,4 +28,6 @@ onMounted(load)
 </template>
 <style scoped>
 .section-actions,.section-card{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.section-card{border:1px solid var(--border);border-radius:var(--radius);background:var(--panel);padding:12px}.section-card label{display:flex;gap:6px;align-items:center}.section-card input[type=color]{width:48px;height:35px;padding:3px}.ops{overflow:auto;max-height:65vh}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px;border-bottom:1px solid var(--border-subtle)}th{background:var(--panel-alt);position:sticky;top:0}
+
+
 </style>
