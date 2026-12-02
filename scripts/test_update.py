@@ -20,13 +20,44 @@ def test_offer(current,target,github,validate_sha):
         comparison=github("/compare/"+ancestor+"..."+descendant)
         if comparison.get("status")!="ahead" or comparison.get("merge_base_commit",{}).get("sha")!=ancestor:
             raise RuntimeError("target must be on main and descend from installed release")
+    # GitHub's head_sha-filtered workflow endpoint can return an empty
+    # list even for an existing successful run. Read the bounded unfiltered
+    # repository list, match exact workflow identity locally, then confirm
+    # the latest matching run directly by ID (including its current attempt).
+    found={}
+    for page in range(1,6):
+        path="/actions/runs?per_page=30"+("&page="+str(page) if page>1 else "")
+        result=github(path)
+        runs=result.get("workflow_runs")
+        if not isinstance(runs,list) or len(runs)>30:
+            raise RuntimeError("invalid GitHub workflow list")
+        for r in runs:
+            if r.get("head_sha")!=target or r.get("head_branch")!="main" or r.get("event") not in ("push","workflow_dispatch"):
+                continue
+            workflow=r.get("path","").removeprefix(".github/workflows/")
+            if workflow not in REQUIRED or r.get("path")!=".github/workflows/"+workflow:
+                continue
+            uid=r.get("id")
+            if type(uid) is not int or uid<=0 or type(r.get("run_attempt")) is not int or r["run_attempt"]<1:
+                raise RuntimeError("invalid GitHub workflow identity")
+            previous=found.get(workflow)
+            if previous is None or uid>previous["id"] or (uid==previous["id"] and r["run_attempt"]>previous["run_attempt"]):
+                found[workflow]=r
+        # The repository endpoint returns newest runs first. Do not select
+        # older successes over a newer failed or unfinished matching run.
+        if len(found)==len(REQUIRED) or len(runs)<30:break
     for workflow in REQUIRED:
-        path="/actions/workflows/"+workflow+"/runs?head_sha="+target+"&branch=main&per_page=20"
-        runs=github(path).get("workflow_runs",[])
-        # Latest matching attempt only; never fall back to an older passing run.
-        matching=[r for r in runs if r.get("head_sha")==target and r.get("head_branch")=="main"
-                  and r.get("event") in ("push","workflow_dispatch")]
-        if not matching or matching[0].get("status")!="completed" or matching[0].get("conclusion")!="success":
+        record=found.get(workflow)
+        if record is None:
+            raise RuntimeError("test update refused: "+workflow+" has no matching run in bounded repository history")
+        detail=github("/actions/runs/"+str(record["id"]))
+        if (detail.get("id")!=record["id"] or detail.get("workflow_id")!=record.get("workflow_id")
+                or detail.get("path")!=".github/workflows/"+workflow
+                or detail.get("repository",{}).get("full_name")!="chapaayy/polygraph"
+                or detail.get("head_sha")!=target or detail.get("head_branch")!="main"
+                or detail.get("event")!=record["event"]
+                or type(detail.get("run_attempt")) is not int or detail["run_attempt"]<record["run_attempt"]
+                or detail.get("status")!="completed" or detail.get("conclusion")!="success"):
             raise RuntimeError("test update refused: "+workflow+" has no current successful run")
     return {"sha":target,"checked_at":time.time(),"published_at":None,"update":True,"channel":"test"}
 

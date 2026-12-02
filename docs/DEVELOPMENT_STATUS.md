@@ -1,5 +1,10 @@
 # Состояние разработки
 
+## Исправление test-update bootstrap (02.12.2026)
+- VPS подтвердил: фильтр `/actions/workflows/ci.yml/runs?head_sha=...` возвращает total_count=0; прямой `/actions/runs/46932106151` возвращает точный e451591, main, completed/success. Такой же пустой SHA-filtered результат через GitHub connector. Ошибка до начала Updater.apply, установленная версия 7c09500 не изменена.
+- Новый bootstrap выполняет bounded listing + direct per-run verification без снятия восьми обязательных gate. Для e451591 допускается запуск исправленного bootstrap из отдельного pinned SHA; проверки именно e451591 обязательны. Новых файловых путей/данных, изменений БД, stable release/production gate нет. Добавлены regression tests; отсутствие/ошибка/неуспех запрещают обновление.
+
+
 ## Редизайн — этап 4 (02.12.2026)
 - e292559: Fast CI 46928049551, Frontend 46928049258, Data integration 46928049280, Production browser 46928049283, Export runtime 46928049409 — Success. Этап 2 874239a: Import runtime 46926834774 и Updater runtime 46926834581 — Success.
 - Storage admin 46925219364: в журнале после успешного refresh/cleanup отсутствовал details.log_settings. Причина в guard.collect: чтение старого снимка ПОСЛЕ публикации собственного промежуточного allowed=false policy_state=applying. Чтение перенесено до перехода, ограничено 64 KiB, identity/boot проверки сохранены. Fail-closed переход, текущие FS замеры, атомарный publish, лимиты и фактическая проверка Docker после recreate не ослаблены. Regression browser проверяет сохранение refresh_id/details_at и реального log_settings.
