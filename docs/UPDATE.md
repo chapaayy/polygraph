@@ -26,3 +26,7 @@ Final acceptance выполняется на точном candidate SHA main д�
 
 ### Явное тестовое обновление владельцем (01.12.2026)
 Только root CLI, отдельный скрипт `scripts/test_update.py` из точного проверенного SHA, запуск в памяти через checksum-pinned bootstrap, явный ввод `TEST <SHA>` с терминала. Проверяет принадлежность main, потомка установленной версии и успешные Fast CI, Frontend, Data, Import, Production browser, Export, Storage admin, Updater runtime на точном SHA; при отсутствии/ошибке результата отказывает до изменений. Вызов существующего `Updater.apply` с отдельным проверенным test offer использует тот же lock, preflight, сохранение секретов/TLS/настроек, защищённый backup, клон БД, миграцию и health, rollback до открытия записей. Web API не принимает test offer; штатный stable selector и production-release.yml неизменны. Не является production acceptance; никаких произвольных URL, floating main, принудительного downgrade или повторного install. При ошибке проверять `updater status` / `recover`, не повторять слепо.
+
+
+### Редизайн: тестовый кандидат (02.12.2026)
+Восемь exact-SHA проверок остаются обязательными, включая Storage admin runtime и Updater runtime. Import runtime дополнительно проходит короткий реальный сквозной сценарий карточек/планирования/повторного импорта/экспорта. Не устанавливать через install.sh поверх действующей версии; использовать существующий checksum-pinned bootstrap test_update.py с полным SHA, root и подтверждением TEST. Отсутствие результата блокирует применение; production release gate не меняется.

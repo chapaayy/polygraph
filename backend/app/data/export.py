@@ -74,6 +74,10 @@ def presets():
     result=[]
     for key,label,cats,filters in (
         ("original","Структура 1С",[],{"presence":"present"}),
+        ("new_incomplete","Новые и невыполненные",["new","incomplete"],{"presence":"present"}),
+        ("new","Новые",["new"],{"presence":"present"}),
+        ("incomplete","Невыполненные",["incomplete"],{"presence":"present"}),
+        ("completed","Выполненные",["completed"],{"presence":"present"}),
         ("daily","Ежедневный наряд (включая неизвестные)",["new","incomplete","unknown"],{"presence":"present"}),
         ("today","На сегодня",[],{"presence":"present","plan":"today"}),
         ("tomorrow","На завтра",[],{"presence":"present","plan":"tomorrow"}),

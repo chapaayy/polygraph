@@ -11,19 +11,75 @@ try {
   await page.getByRole('button',{name:'Импорт',exact:true}).click()
   await page.getByRole('heading',{name:'Импорт нарядов'}).waitFor()
   assert.equal(await page.locator('#import-source,#import-coverage').count(),0)
-  async function upload(name){
+  async function upload(name,day='2026-11-30'){
     await page.getByLabel('Файл Excel').setInputFiles(fixture)
     await page.getByLabel('Название наряда').fill(name)
-    await page.getByLabel('Дата наряда').fill('2026-11-30')
+    await page.getByLabel('Дата наряда').fill(day)
     await page.getByRole('button',{name:'Импортировать',exact:true}).click()
   }
   await upload('Первый наряд')
   await page.getByRole('heading',{name:'Первый наряд — Принят'}).waitFor({timeout:45000})
   const counts=page.locator('.counts strong')
   assert.deepEqual(await counts.allTextContents(),['21','0','0'])
+  const firstJobs=await page.request.get('https://localhost/api/imports')
+  assert.equal(firstJobs.status(),200)
+  const firstJob=(await firstJobs.json()).find(j=>j.order_name==='Первый наряд')
+  assert.ok(firstJob)
+  const scope=firstJob.scope_id
+  async function position(){
+    const r=await page.request.get('https://localhost/api/production?'+new URLSearchParams({scope,search:'000900001'}))
+    assert.equal(r.status(),200)
+    const v=await r.json();assert.equal(v.total,1);return v.rows[0]
+  }
+  async function openPosition(){
+    await page.getByRole('button',{name:'Заявки',exact:true}).click()
+    await page.locator('.order-card').first().waitFor()
+    await page.getByLabel('Поиск продукции').fill('000900001')
+    const response=page.waitForResponse(r=>r.url().includes('/api/production/orders?')&&new URL(r.url()).searchParams.get('search')==='000900001')
+    await page.getByRole('button',{name:'Найти',exact:true}).click()
+    const result=await response;assert.equal(result.status(),200)
+    assert.equal((await result.json()).total,1)
+    await page.locator('.order-summary').first().click()
+    await page.getByLabel('Выбрать 000900001',{exact:true}).waitFor()
+  }
+  await openPosition()
+  const original=await position()
+  await page.getByLabel('Выбрать 000900001',{exact:true}).check()
+  await page.getByRole('button',{name:'Назначить план',exact:true}).click()
+  const plan=page.locator('dialog[open]')
+  await plan.getByLabel('Дата сдачи',{exact:true}).fill('2026-12-18')
+  await plan.getByRole('button',{name:'Сохранить план',exact:true}).click()
+  await page.getByText('План сохранён',{exact:true}).waitFor()
+  assert.equal((await position()).plan_date,'2026-12-18')
+  await page.getByRole('button',{name:'Импорт',exact:true}).click()
   await upload('Повтор наряда')
   await page.getByRole('heading',{name:'Повтор наряда — Без изменений'}).waitFor({timeout:45000})
   assert.deepEqual(await counts.allTextContents(),['0','0','21'])
+  await upload('Следующий наряд','2026-12-01')
+  await page.getByRole('heading',{name:'Следующий наряд — Принят'}).waitFor({timeout:45000})
+  const preserved=await position()
+  assert.equal(preserved.product_id,original.product_id)
+  assert.equal(preserved.plan_date,'2026-12-18')
+  assert.deepEqual(preserved.fields.deadline,original.fields.deadline)
+  await openPosition()
+  await page.getByRole('button',{name:'Экспорт Excel',exact:true}).click()
+  const dialog=page.locator('dialog[open]')
+  await dialog.getByRole('button',{name:'Новые и невыполненные',exact:true}).waitFor()
+  await dialog.getByRole('button',{name:'Выполненные',exact:true}).waitFor()
+  await dialog.getByRole('button',{name:'Структура 1С',exact:true}).click()
+  await dialog.getByRole('heading',{name:'Строк: 33',exact:true}).waitFor()
+  const downloading=page.waitForEvent('download')
+  await dialog.getByRole('button',{name:'Скачать XLSX',exact:true}).click()
+  const download=await downloading
+  try{
+    assert.equal(await download.failure(),null)
+    const chunks=[];let bytes=0
+    for await(const chunk of await download.createReadStream()){bytes+=chunk.length;assert.ok(bytes<=8*1024*1024);chunks.push(chunk)}
+    assert.equal(Buffer.concat(chunks).subarray(0,2).toString(),'PK')
+  }finally{await download.delete()}
+  await dialog.getByRole('button',{name:'Закрыть',exact:true}).click()
+  console.log('REDESIGN_IMPORT_CARDS_PLAN_REIMPORT_EXPORT_OK')
+  await page.getByRole('button',{name:'Импорт',exact:true}).click()
   await page.getByLabel('Файл Excel').setInputFiles({name:'invalid.xlsx',mimeType:'application/octet-stream',buffer:Buffer.from('bad workbook')})
   await page.getByLabel('Название наряда').fill('Повреждённый наряд')
   await page.getByRole('button',{name:'Импортировать',exact:true}).click()

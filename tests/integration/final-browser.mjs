@@ -17,7 +17,9 @@ try {
     await page.getByRole('button',{name:'Импортировать',exact:true}).click()
     await page.getByRole('heading',{name:'Тестовый наряд — Принят'}).waitFor({timeout:45000})
   }
-  await upload('2026-11-30')
+  // The full VM harness already seeded the same production scope before
+  // updating. Reuse it through the ordinary automatic import path.
+  await upload('2026-12-01')
   const sourcesResponse=await page.request.get('https://localhost/api/imports/sources')
   assert.equal(sourcesResponse.status(),200)
   const sources=await sourcesResponse.json()
@@ -35,8 +37,12 @@ try {
   }
   async function production(){
     await page.getByRole('button',{name:'Заявки',exact:true}).click()
+    await page.locator('.order-card').first().waitFor()
     await page.getByLabel('Поиск продукции').fill('000900001')
+    const response=page.waitForResponse(r=>r.url().includes('/api/production/orders?')&&new URL(r.url()).searchParams.get('search')==='000900001')
     await page.getByRole('button',{name:'Найти',exact:true}).click()
+    const result=await response;assert.equal(result.status(),200)
+    assert.equal((await result.json()).total,1)
     await page.locator('.order-summary').first().waitFor()
     if(await page.locator('.order-summary').first().getAttribute('aria-expanded')!=='true')await page.locator('.order-summary').first().click()
     await page.locator('.product-card').getByRole('button',{name:/000900001/}).waitFor()
@@ -55,7 +61,7 @@ try {
   assert.equal(planned.product_id,initial.product_id)
   assert.deepEqual(planned.fields.deadline,initial.fields.deadline)
   await page.getByRole('button',{name:'Импорт',exact:true}).click()
-  await upload('2026-12-01')
+  await upload('2026-12-02')
   await production()
   const preserved=await position()
   assert.equal(preserved.product_id,planned.product_id)
@@ -102,7 +108,7 @@ try {
   await production()
   assert.equal((await position()).plan_date,'2026-12-18')
   await page.getByRole('button',{name:'Импорт',exact:true}).click()
-  await page.getByLabel('Дата наряда').fill('2026-12-02')
+  await page.getByLabel('Дата наряда').fill('2026-12-03')
   await page.getByLabel('Файл Excel').setInputFiles({name:'invalid.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('invalid synthetic workbook')})
   await page.getByLabel('Название наряда').fill('Повреждённый наряд')
   await page.getByRole('button',{name:'Импортировать',exact:true}).click()

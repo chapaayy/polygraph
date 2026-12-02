@@ -2,6 +2,8 @@
 
 Executed in memory by the pinned bootstrap command; imports the installed
 updater from the root-owned current release, never candidate Python code.
+The redesign test candidate must satisfy the exact same eight workflow gates;
+Import runtime now includes the real cards/plan/reimport/export smoke flow.
 """
 import argparse,json,os,sys,time
 from pathlib import Path

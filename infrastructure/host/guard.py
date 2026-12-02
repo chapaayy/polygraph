@@ -199,6 +199,16 @@ def collect():
     current={"storage_id":c["STORAGE_ID"],"boot_id":Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
              "measured_monotonic":time.monotonic(),"measured_at":time.time()}
     request=control(args.config)
+    # Capture diagnostic history before publishing the fail-closed policy
+    # transition. Reading guard.json afterwards would read our own short
+    # "applying" marker and discard the last completed measurement/refresh.
+    old={}
+    try:
+        with (OUT/"guard.json").open("rb") as stream:
+            raw=stream.read(MAX_SNAPSHOT+1)
+        if len(raw)<=MAX_SNAPSHOT:old=json.loads(raw)
+        if not isinstance(old,dict):old={}
+    except (OSError,ValueError):pass
     try:
         policy_id,policy=read_policy(c)
         if request.get("policy_id") and request["policy_id"]!=policy_id:
@@ -224,10 +234,6 @@ def collect():
         current["allowed"]=all(fs["allowed"] for fs in current["filesystems"].values())
     except Exception as exc:
         current["allowed"]=False;current["error"]=type(exc).__name__
-    old={}
-    try:
-        old=json.loads((OUT/"guard.json").read_text())
-    except Exception: pass
     if old.get("boot_id")==current["boot_id"] and old.get("storage_id")==current["storage_id"]:
         for key in ("details","details_at","details_monotonic","refresh_id","refresh_state","history_status","watch_reconciled"):
             if key in old: current[key]=old[key]

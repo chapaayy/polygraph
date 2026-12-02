@@ -35,6 +35,9 @@ try{
   assert.equal(live.host_guard.details.layer_inventory.value.exclusive_allocated,null)
   assert(live.history.hourly.length>=1)
   assert.equal(live.host_guard.watcher.status,'measured')
+  const previousRefresh=live.host_guard.refresh_id
+  const previousDetails=live.host_guard.details_at
+  assert.ok(previousRefresh&&previousDetails)
   console.log('STORAGE_BROWSER_REFRESH_HISTORY_SHARED_OK')
   await page.getByLabel('Временный пул',{exact:true}).fill('64')
   await page.getByLabel('Размер журнала',{exact:true}).fill('5')
@@ -54,6 +57,12 @@ try{
   live=await get('/live')
   assert.equal(live.host_guard.policy.temp_pool_mib,64)
   assert.equal(live.host_guard.policy.log_mib,5)
+  // Policy acknowledgement must not erase the last real measurement.
+  // Effective container log limits still change only after recreation.
+  assert.equal(live.host_guard.refresh_id,previousRefresh)
+  assert.equal(live.host_guard.refresh_state,'complete')
+  assert(live.host_guard.details_at>=previousDetails)
+  assert.equal(live.host_guard.details.log_settings.status,'measured')
   assert(live.host_guard.details.log_settings.value.some(l=>l.max_size==='10m'))
   console.log('STORAGE_BROWSER_POLICY_ACTUAL_OK')
 }finally{await ctx.close();await browser.close()}
