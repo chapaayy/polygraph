@@ -34,10 +34,10 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/polygraph-old" "$OLD"
           git worktree add --detach "$RUNNER_TEMP/polygraph-failing" "$TARGET"
           # Genuine failing migration fixture only in a local disposable commit.
-          cat > "$RUNNER_TEMP/polygraph-failing/backend/migrations/versions/0017_failure_fixture.py" <<'PY'
+          cat > "$RUNNER_TEMP/polygraph-failing/backend/migrations/versions/0019_failure_fixture.py" <<'PY'
           from alembic import op
-          revision="0017_failure_fixture"
-          down_revision="0016_planning_sections"
+          revision="0019_failure_fixture"
+          down_revision="0018_narjad_history"
           branch_labels=None
           depends_on=None
           def upgrade():
@@ -45,7 +45,7 @@ jobs:
           def downgrade():
               raise RuntimeError("fixture")
           PY
-          git -C "$RUNNER_TEMP/polygraph-failing" add backend/migrations/versions/0017_failure_fixture.py
+          git -C "$RUNNER_TEMP/polygraph-failing" add backend/migrations/versions/0019_failure_fixture.py
           git -C "$RUNNER_TEMP/polygraph-failing" -c user.name=CI -c user.email=ci@example.invalid commit -m 'Synthetic failing migration fixture'
           FAILING="$(git -C "$RUNNER_TEMP/polygraph-failing" rev-parse HEAD)"
           # A root-owned local bare mirror for an isolated, pinned fetch.

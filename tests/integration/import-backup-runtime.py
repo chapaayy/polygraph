@@ -23,6 +23,7 @@ def await_state(oid,state):
     raise RuntimeError("job state deadline")
 password=Path("/run/polygraph-bootstrap/initial-admin-password").read_text().strip()
 assert request("/api/login",{"password":password})["authenticated"]
+assert pg("SELECT count(*) FROM narjad_history WHERE state IN ('applied','noop','failed')")=="3"
 s=request("/api/imports/sources",{"name":"Backup lifecycle","scope_key":"test"},201)
 data=Path(sys.argv[1]).read_bytes()
 assert len(data)>1024**2
@@ -42,6 +43,7 @@ try:
     # It must not change the live pending upload/confirmation.
     assert pg("SELECT count(*) FROM import_confirmations")=="1"
     assert pg("SELECT count(*) FROM storage_objects")=="1"
+    assert pg("SELECT count(*) FROM narjad_history WHERE state IN ('applied','noop','failed')")=="3"
     print("IMPORT_BACKUP_STAGING_EXCLUDED_OK",flush=True)
 finally: dc("up","-d","--no-build","worker")
 await_state(oid,"applied")

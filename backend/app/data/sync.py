@@ -290,4 +290,8 @@ class SyncStore:
                 result={"outcome":"applied","snapshot_id":snap,"projection_id":projection,"revision":revision}
             conn.execute("""INSERT INTO import_receipts(attempt_id,scope_id,request_digest,outcome,snapshot_id,projection_id,revision)
                 VALUES(%s,%s,%s,%s,%s,%s,%s)""",(attempt,scope,request_digest,result["outcome"],result["snapshot_id"],result["projection_id"],result["revision"]))
+            if auto:
+                summary={k:view[k] for k in ("rows","orders","products","observations","potential_duplicate_rows","counts","status","order_counts")}
+                conn.execute("""UPDATE narjad_history SET state=%s,summary=%s,updated_at=now()
+                    WHERE id=%s AND state='pending'""",(result["outcome"],Jsonb(summary),attempt))
             return result

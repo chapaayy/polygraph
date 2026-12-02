@@ -71,7 +71,7 @@ def seed(fixture):
 def fingerprint(legacy=False):
     os.chdir(BASE/"current")
     version=pg("SELECT version_num FROM alembic_version")
-    assert version in (("0015_backup_control_constraints","0016_planning_sections") if legacy else ("0016_planning_sections",))
+    assert version in (("0015_backup_control_constraints","0016_planning_sections","0017_import_order_name","0018_narjad_history") if legacy else ("0018_narjad_history",))
     assert pg("SELECT count(*) FROM storage_objects")=="0"
     assert pg("SELECT coalesce(sum(remaining_bytes),0) FROM storage_objects")=="0"
     h=hashlib.sha256()
@@ -88,7 +88,10 @@ def fingerprint(legacy=False):
     if legacy:
         # Cross-version comparison only; verify new additive fields are empty and hash all original local-state fields.
         tables.pop("alembic_version",None)
-        if version=="0016_planning_sections":
+        if version=="0018_narjad_history":
+            assert pg("SELECT count(*) FROM narjad_history")=="0"
+            tables.pop("narjad_history")
+        if version in ("0016_planning_sections","0017_import_order_name","0018_narjad_history"):
             assert pg("SELECT count(*) FROM production_section_settings")=="0"
             assert pg("SELECT count(*) FROM product_local_state WHERE agreed_date IS NOT NULL OR actual_date IS NOT NULL")=="0"
             tables.pop("production_section_settings")

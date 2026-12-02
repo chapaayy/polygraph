@@ -29,6 +29,15 @@ try {
   await page.getByRole('button',{name:'Импортировать',exact:true}).click()
   await page.getByRole('heading',{name:'Повреждённый наряд — Ошибка'}).waitFor({timeout:45000})
   await page.getByRole('heading',{name:'История нарядов'}).waitFor()
+  const response=await page.request.get('https://localhost/api/imports')
+  assert.equal(response.status(),200)
+  const jobs=await response.json()
+  const first=jobs.find(j=>j.order_name==='Первый наряд'),repeat=jobs.find(j=>j.order_name==='Повтор наряда')
+  assert.ok(first&&repeat)
+  assert.equal(first.scope_id,repeat.scope_id)
+  assert.equal(first.snapshot_id,repeat.snapshot_id)
+  assert.equal(first.summary.orders,21)
+  assert.equal(repeat.state,'noop')
   await page.setViewportSize({width:390,height:844})
   // A responsive transition must settle; still assert the actual document width.
   await page.waitForFunction(()=>document.documentElement.scrollWidth<=window.innerWidth+1,{},{timeout:2000}).catch(async e=>{

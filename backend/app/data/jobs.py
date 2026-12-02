@@ -56,16 +56,32 @@ class Jobs:
             row=conn.execute("""SELECT j.*,j.expires_at<=now() AS expired,
                 r.snapshot_id,r.projection_id,r.revision,r.outcome
                 FROM import_jobs j LEFT JOIN import_receipts r ON r.attempt_id=j.id WHERE j.id=%s""",(uuid(oid),)).fetchone()
+            if row is None:
+                row=conn.execute("""SELECT h.id,h.source_id,h.scope_id,h.actor,h.filename,h.order_name,h.source_at,
+                    h.created_at,h.updated_at,h.summary,'unknown' AS coverage,NULL AS source_version,
+                    CASE WHEN h.state='pending' THEN 'expired' ELSE h.state END AS state,
+                    CASE WHEN h.state='pending' THEN 'restore_interrupted' ELSE h.error_code END AS error_code,
+                    false AS cleanup_pending,NULL AS object_id,false AS expired,
+                    r.snapshot_id,r.projection_id,r.revision,r.outcome
+                    FROM narjad_history h LEFT JOIN import_receipts r ON r.attempt_id=h.id WHERE h.id=%s""",(uuid(oid),)).fetchone()
         if row is None: raise KeyError("import_not_found")
         return row
 
     def list(self,limit=50,offset=0):
         with self.connect() as conn:
-            return conn.execute("""SELECT j.id,j.filename,j.source_id,j.scope_id,j.source_at,j.source_version,j.coverage,
-                j.order_name,j.actor,j.state,j.error_code,j.cleanup_pending,j.created_at,j.updated_at,j.file_digest,j.summary,
-                r.snapshot_id,r.revision,r.outcome
+            return conn.execute("""SELECT * FROM (
+                SELECT j.id,j.filename,j.source_id,j.scope_id,j.source_at,j.source_version,j.coverage,
+                    j.order_name,j.actor,j.state,j.error_code,j.cleanup_pending,j.created_at,j.updated_at,j.file_digest,j.summary,
+                    r.snapshot_id,r.revision,r.outcome
                 FROM import_jobs j LEFT JOIN import_receipts r ON r.attempt_id=j.id
-                ORDER BY j.created_at DESC,j.id DESC LIMIT %s OFFSET %s""",(limit,offset)).fetchall()
+                UNION ALL
+                SELECT h.id,h.filename,h.source_id,h.scope_id,h.source_at,NULL,'unknown',
+                    h.order_name,h.actor,CASE WHEN h.state='pending' THEN 'expired' ELSE h.state END,
+                    CASE WHEN h.state='pending' THEN 'restore_interrupted' ELSE h.error_code END,
+                    false,h.created_at,h.updated_at,NULL,h.summary,r.snapshot_id,r.revision,r.outcome
+                FROM narjad_history h LEFT JOIN import_receipts r ON r.attempt_id=h.id
+                WHERE NOT EXISTS(SELECT 1 FROM import_jobs j WHERE j.id=h.id)
+                ) AS history ORDER BY created_at DESC,id DESC LIMIT %s OFFSET %s""",(limit,offset)).fetchall()
 
     @staticmethod
     def meta(row):
@@ -113,6 +129,10 @@ class Jobs:
                 conn.execute("""INSERT INTO import_jobs(id,source_id,scope_id,actor,filename,source_at,source_version,coverage,state,order_name)
                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,'uploading',%s)""",
                    (oid,source,scope,actor,filename,source_at,source_version,coverage,order_name))
+                if order_name is not None:
+                    conn.execute("""INSERT INTO narjad_history(id,source_id,scope_id,actor,filename,order_name,source_at,created_at,state)
+                        SELECT id,source_id,scope_id,actor,filename,order_name,source_at,created_at,'pending'
+                        FROM import_jobs WHERE id=%s""",(oid,))
             try:
                 with self.manager.open_temp("uploads",oid,maximum) as writer:
                     yield oid,writer
@@ -136,6 +156,10 @@ class Jobs:
             conn.execute("DELETE FROM import_confirmations WHERE job_id=%s",(oid,))
             conn.execute("""UPDATE import_jobs SET state=%s,error_code=%s,cleanup_pending=true,
                          updated_at=now() WHERE id=%s""",(state,code,oid))
+            # The history row was reserved on upload; this is only a bounded
+            # terminal status update. Success is already recorded atomically by apply.
+            conn.execute("""UPDATE narjad_history SET state=%s,error_code=%s,updated_at=now()
+                         WHERE id=%s AND state='pending'""",(state,code,oid))
         self.cleanup(oid)
 
     def cleanup(self,oid):

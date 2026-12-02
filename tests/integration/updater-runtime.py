@@ -121,7 +121,7 @@ try:
     s=updater(target)
     assert s["phase"]=="success" and s["writes_opened"]
     assert Path(os.readlink(base/"current")).name==target
-    assert pg("SELECT version_num FROM alembic_version")=="0016_planning_sections"
+    assert pg("SELECT version_num FROM alembic_version")=="0018_narjad_history"
     assert pg("SELECT count(*) FROM source_snapshots")=="1"
     assert pg("SELECT count(*) FROM product_comments")=="1"
     row=req(query)["rows"][0]
