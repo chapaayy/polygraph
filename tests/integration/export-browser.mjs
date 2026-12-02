@@ -44,6 +44,7 @@ try{
   await json(admin,'/imports/'+j.id+'/confirm','POST',{token:v.token,choices},202);await poll(admin,j.id,'applied')
   await p.getByRole('button',{name:'Импорт',exact:true}).click()
   await p.getByRole('button',{name:'Заявки',exact:true}).click()
+  await p.getByRole('button',{name:'Подробная таблица',exact:true}).click()
   await p.locator('.desktop-table tbody tr').first().waitFor()
   await p.getByLabel('Поиск продукции').fill('000900032')
   const queryResponse=p.waitForResponse(r=>r.url().includes('/api/production?')&&new URL(r.url()).searchParams.get('search')==='000900032')
@@ -108,6 +109,7 @@ try{
   try{
     const mobile=await wk.newContext({ignoreHTTPSErrors:true,viewport:{width:390,height:844},isMobile:true,hasTouch:true,storageState:await admin.storageState()})
     const m=await mobile.newPage();await m.goto(url)
+    await m.getByRole('button',{name:'Подробная таблица',exact:true}).tap()
     await m.locator('.mobile-list article').first().waitFor()
     await m.getByRole('button',{name:'Экспорт Excel',exact:true}).tap()
     const md=m.locator('dialog[open]')

@@ -87,7 +87,7 @@ class ProductionStore:
     def query(self,scope,*,search="",presence="present",plan="all",deadline="all",manager="",client="",
               operation="",status="",sort="plan",direction="asc",group="none",limit=30,offset=0,
               categories=(),category="all",selected=None,new_from=None,new_to=None,plan_from=None,plan_to=None,deadline_from=None,deadline_to=None,
-              connection=None,samples=True,reference_date=None,section="",order=""):
+              connection=None,samples=True,reference_date=None,section="",order="",cards=False):
         scope=uuid(scope)
         if presence not in ("all","present","absent") or plan not in ("all","today","tomorrow","overdue","none","note","unplanned","planned","agreed","actual") or deadline not in ("all","today","tomorrow","overdue","none"):
             raise ValueError("invalid filters")
@@ -109,7 +109,7 @@ class ProductionStore:
         if search:
             args["search"]=pattern(search)
             parts=["p.external_key ILIKE %(search)s","o.external_key ILIKE %(search)s"]
-            for key in ("client","manager"):
+            for key in ("client","manager","template"):
                 parts.append("EXISTS ("+obs("1",f"AND production_value({value_expr(key)}) ILIKE %(search)s")+")")
             clauses.append("("+" OR ".join(parts)+")")
         for key,value in (("manager",manager),("client",client),("operation",operation),("operation_status",status)):
@@ -170,6 +170,46 @@ class ProductionStore:
             current=conn.execute("SELECT c.revision,c.source_at,c.coverage,rc.settings_id::text AS settings_id FROM scope_current c LEFT JOIN scope_rule_current rc ON rc.scope_id=c.scope_id WHERE c.scope_id=%s",(scope,)).fetchone()
             if not conn.execute("SELECT 1 FROM source_scopes WHERE id=%s",(scope,)).fetchone():raise KeyError("scope_not_found")
             if section and current:current["section_revision"]=sections_config(conn)["revision"]
+            if cards:
+                # Match through the same shared filters, then aggregate the
+                # entire order, independent of product pagination or section.
+                matched="SELECT DISTINCT o.id "+base
+                full="""FROM scope_product_state st JOIN products p ON p.id=st.product_id
+                    JOIN orders o ON o.id=p.order_id LEFT JOIN product_local_state l ON l.product_id=p.id
+                    LEFT JOIN scope_rule_current rc ON rc.scope_id=st.scope_id
+                    LEFT JOIN rule_settings rs ON rs.id=rc.settings_id
+                    WHERE st.scope_id=%(scope)s AND o.id IN (SELECT id FROM matched)"""
+                source_due="("+observations("min(production_date("+value_expr("deadline")+"))")+")"
+                due=f"coalesce(l.agreed_date,l.plan_date,({source_due})::date)"
+                client_name="("+observations("min(left(production_value("+value_expr("client")+"),256))")+")"
+                template_name="("+observations("min(left(production_value("+value_expr("template")+"),256))")+")"
+                working="EXISTS ("+observations("1","AND ob.source_status='В работе'")+")"
+                waiting="EXISTS ("+observations("1","AND ob.source_status='В работу'")+")"
+                total=conn.execute("SELECT count(*) n FROM ("+matched+") m",args).fetchone()["n"]
+                rows=conn.execute(f"""WITH matched AS ({matched}), facts AS (
+                    SELECT o.id AS order_id,o.external_key AS order_key,
+                    {completion_expr()} AS completion,{due} AS due,
+                    coalesce(l.agreed_date,l.plan_date) IS NOT NULL AS planned,
+                    {client_name} AS client,{template_name} AS template,
+                    {working} AS working,{waiting} AS waiting
+                    {full}
+                  ), grouped AS (
+                    SELECT order_id,order_key,count(*) AS products,
+                      count(*) FILTER(WHERE completion='completed') AS completed,
+                      count(*) FILTER(WHERE completion='unknown') AS unknown,
+                      min(due) FILTER(WHERE completion<>'completed') AS open_due,
+                      min(due) AS earliest_due,min(client) AS client,min(template) AS template,
+                      bool_or(completion<>'completed' AND due<%(today)s::date) AS overdue,
+                      bool_or(completion<>'completed' AND working) AS working,
+                      bool_or(completion<>'completed' AND waiting) AS waiting,
+                      bool_or(completion<>'completed' AND planned) AS planned
+                    FROM facts GROUP BY order_id,order_key
+                  )
+                  SELECT *,coalesce(open_due,earliest_due) AS due FROM grouped
+                  ORDER BY overdue DESC NULLS LAST,open_due NULLS LAST,order_key,order_id
+                  LIMIT %(limit)s OFFSET %(offset)s""",args).fetchall()
+                return {"scope":scope,"current":current,"total":total,"offset":offset,"limit":limit,
+                        "orders":rows,"rows":[],"columns":[{"key":k,"label":v} for k,v in COLUMNS]}
             total=conn.execute("SELECT count(*) n "+base,args).fetchone()["n"]
             rows=conn.execute(f"""SELECT st.product_id,st.last_projection_id,st.presence,st.first_seen,st.last_seen,
               p.external_key AS number,o.external_key AS order_key,coalesce(l.revision,0) local_revision,

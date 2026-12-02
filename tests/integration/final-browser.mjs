@@ -35,6 +35,7 @@ try {
   }
   async function production(){
     await page.getByRole('button',{name:'Заявки',exact:true}).click()
+    await page.getByRole('button',{name:'Подробная таблица',exact:true}).click()
     await page.locator('#prod-scope option').filter({hasText:'1С'}).waitFor({state:'attached'})
     await page.locator('#prod-scope').selectOption(scope)
     await page.getByLabel('Поиск продукции').fill('000900001')

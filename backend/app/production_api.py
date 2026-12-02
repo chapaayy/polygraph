@@ -86,6 +86,14 @@ def router(can_read,can_plan,admin,same_origin,storage):
                     deadline=deadline,category=category,manager=manager,client=client,operation=operation,status=status,
                     sort=sort,direction=direction,group=group,limit=limit,offset=offset,section=section,order=order)
 
+    @api.get("/production/orders")
+    def orders(request:Request,scope:UUID,search:str=Query("",max_length=200),
+               category:str="all",plan:str="all",deadline:str="all",section:str=Query("",max_length=64),
+               limit:int=Query(30,ge=1,le=50),offset:int=Query(0,ge=0,le=100000)):
+        can_read(request)
+        with errors():return ProductionStore(storage()).query(scope,search=search,category=category,
+                    plan=plan,deadline=deadline,section=section,limit=limit,offset=offset,cards=True)
+
     @api.get("/production/{product}/observations")
     def observations(product:UUID,scope:UUID,request:Request,projection:UUID|None=None,
                      offset:int=Query(0,ge=0,le=10000),limit:int=Query(5,ge=1,le=10),section:str=Query('',max_length=64)):
